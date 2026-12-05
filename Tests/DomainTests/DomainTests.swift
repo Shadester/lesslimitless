@@ -50,6 +50,19 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(labelled.map(\.text), ["a", "b", "c", "d"])
     }
 
+    func testStockSubtitleTextAndRepeatedSentencesAreDropped() {
+        func line(_ text: String, _ t: Double) -> TranscriptSegment { TranscriptSegment(startTime: t, endTime: t + 2, text: text) }
+        let lines = [
+            line("Hej Erik", 0), line("Textning Stina Hedin www.btistudios.com", 2),
+            line("Tack till elever och personal vid Kärnlösen.", 4),
+            line("Det är en bra.", 6), line("Ja precis.", 8), line("Det är en bra.", 10),
+            line("Ja precis.", 12), line("Ja precis.", 14), line("Det är en bra.", 16),
+            line("Jag tittade på getloamy.com igår", 18)
+        ]
+        XCTAssertEqual(lines.droppingKnownHallucinations().map(\.text),
+                       ["Hej Erik", "Ja precis.", "Ja precis.", "Ja precis.", "Jag tittade på getloamy.com igår"])
+    }
+
     func testLongUnvoicedRunsAreDroppedButIsolatedShortLinesAreKept() {
         let junk = [
             TranscriptSegment(startTime: 0, endTime: 30, text: "Tack till elever och personal."),

@@ -425,7 +425,7 @@ final class LibraryController: ObservableObject {
             let transcribed: (segments: [TranscriptSegment], language: String?)
             if job.engine == .fluidAudio {
                 setStage("Transcribing with FluidAudio", for: activity)
-                let segments = try await FluidAudioTranscriber.transcribe(mediaURL).collapsingHallucinatedRepeats()
+                let segments = try await FluidAudioTranscriber.transcribe(mediaURL).collapsingHallucinatedRepeats().droppingKnownHallucinations()
                 // Parakeet does not report a language; read it off the text so summaries and translation know it.
                 let language = NLLanguageRecognizer.dominantLanguage(for: segments.map(\.text).joined(separator: " "))?.rawValue
                 transcribed = (segments, language)

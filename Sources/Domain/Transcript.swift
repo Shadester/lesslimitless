@@ -77,6 +77,28 @@ extension Array where Element == TranscriptSegment {
         text.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?").union(.whitespacesAndNewlines)).lowercased()
     }
 
+    /// Whisper writes stock text it learned from subtitle files when it hears noise or music: credits ("Textning
+    /// Stina Hedin www..."), "Tack till elever och personal ...", "Thanks for watching". Those lines are dropped, and
+    /// so is any sentence of four or more words that comes back word for word three or more times (a hallucinated
+    /// "Det är en bra." every half minute). Shorter repeats such as "ja precis" are real speech and stay.
+    /// ponytail: a hand-kept list; add a pattern when another stock phrase shows up.
+    public func droppingKnownHallucinations() -> [TranscriptSegment] {
+        func key(_ text: String) -> String {
+            text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ")
+        }
+        var counts: [String: Int] = [:]
+        for segment in self { counts[key(segment.text), default: 0] += 1 }
+        return filter { segment in
+            let text = segment.text
+            let credit = text.range(of: Self.stockPhrases, options: [.regularExpression, .caseInsensitive]) != nil
+            let words = key(text).split(separator: " ").count
+            return !credit && !(words >= 4 && counts[key(text), default: 0] >= 3)
+        }
+    }
+
+    private static let stockPhrases =
+        #"www\.|^\W*(textning|undertext|översättning|tack till elever|tack för att ni (har )?tittade|thanks for watching|subtitles by|subtitled by)"#
+
     /// The multilingual whisper model occasionally hallucinates confident text in
     /// the wrong script entirely (Sinhala, CJK, Georgian, ...) on noise/silence,
     /// instead of correctly emitting nothing — a different failure mode than the
