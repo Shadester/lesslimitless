@@ -397,6 +397,9 @@ struct PendantView: View {
                         DetailLine(label: "Connection", value: stateLabel)
                         DetailLine(label: "Battery", value: client.batteryPercent.map { "\($0)%" } ?? "—")
                         DetailLine(label: "Durably stored pages", value: "\(client.storedPageCount)")
+                        if let freed = client.lastFreed {
+                            DetailLine(label: "Freed on pendant", value: "\(freed.count) page(s), \(freed.at.formatted(date: .omitted, time: .shortened))")
+                        }
                         if client.state == .ready {
                             DetailLine(label: "Sync status", value: client.isSyncIdle ? "Looks complete (no new pages recently)" : "Receiving pages…")
                         }
@@ -470,7 +473,7 @@ struct PendantView: View {
 
                 PendantHelp()
 
-                Text(client.pageVaultError ?? "Storage pages are written atomically to the local vault before any future decoding. This app still never acknowledges or erases pendant data.")
+                Text(client.pageVaultError ?? "Pages are written to the local vault before anything is deleted from the pendant.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: 620)

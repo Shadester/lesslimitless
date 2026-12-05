@@ -36,6 +36,8 @@ public final class PendantClient: NSObject, ObservableObject {
     @Published public private(set) var lastEvent = "Bluetooth is disabled"
     @Published public private(set) var lastPayloadByteCount: Int?
     @Published public private(set) var storedPageCount = 0
+    /// How many pages the last `freeSyncedPages` told the pendant to delete, and when.
+    @Published public private(set) var lastFreed: (count: Int, at: Date)?
     @Published public private(set) var pageVaultError: String?
     private var pageStoreFailureCount = 0
     private var ackTracker = StoredPageAckTracker()
@@ -221,6 +223,7 @@ public final class PendantClient: NSObject, ObservableObject {
         send(.deleteFlashPages(olderThanOrEqualToIndex: UInt32(index)))
         ackTracker = StoredPageAckTracker()
         lastEvent = "Freed \(count) synced page(s) on the pendant"
+        lastFreed = (count, Date())
         return count
     }
 
