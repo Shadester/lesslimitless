@@ -24,10 +24,14 @@ struct AppShellView: View {
             }
             .navigationTitle("Less Limitless")
             .safeAreaInset(edge: .bottom) {
-                Label(settings.privacyStatus.text, systemImage: settings.privacyStatus.symbol)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding()
+                VStack(alignment: .leading, spacing: 10) {
+                    SidebarActivity()
+                    Label(settings.privacyStatus.text, systemImage: settings.privacyStatus.symbol)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
             }
         } detail: {
             let current = selection ?? .library

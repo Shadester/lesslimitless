@@ -199,7 +199,7 @@ final class AppSettingsController: ObservableObject {
             executableURL: executable,
             modelURL: model,
             audioURL: URL(fileURLWithPath: "/placeholder.wav"),
-            additionalArguments: ["-l", transcriptionLanguage.whisperCode]
+            additionalArguments: ["-l", transcriptionLanguage.whisperCode, "-pp"] // -pp: print progress, shown while it runs
         )
     }
 

@@ -124,3 +124,28 @@ private final class MockRunner: LocalTranscriptionProcessRunning {
         return output!
     }
 }
+
+final class WhisperProgressScannerTests: XCTestCase {
+    func testReadsTheLatestPercentage() {
+        let text = "whisper_print_progress_callback: progress =   5%\nother\nwhisper_print_progress_callback: progress =  45%\n"
+        XCTAssertEqual(WhisperProgressScanner.percent(in: text), 0.45)
+        XCTAssertNil(WhisperProgressScanner.percent(in: "no progress here"))
+        XCTAssertEqual(WhisperProgressScanner.percent(in: "progress = 100%"), 1)
+    }
+
+    func testReportsEachRiseOnceEvenWhenALineIsSplitAcrossChunks() {
+        let seen = Seen()
+        let scanner = WhisperProgressScanner { seen.add($0) }
+        scanner.feed(Data("progress =  1".utf8))
+        scanner.feed(Data("0%\nprogress =  10%\n".utf8)) // same value again: not reported twice
+        scanner.feed(Data("progress =  20%\nprogress =   5%\n".utf8)) // a lower value after: ignored
+        XCTAssertEqual(seen.values, [0.1, 0.2])
+    }
+
+    private final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [Double] = []
+        var values: [Double] { lock.lock(); defer { lock.unlock() }; return stored }
+        func add(_ value: Double) { lock.lock(); stored.append(value); lock.unlock() }
+    }
+}

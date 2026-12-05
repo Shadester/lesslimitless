@@ -145,7 +145,12 @@ public final class LocalTranscriptionEngine {
 }
 
 public final class FoundationLocalTranscriptionProcessRunner: LocalTranscriptionProcessRunning {
-    public init() {}
+    private let onProgress: (@Sendable (Double) -> Void)?
+
+    /// `onProgress` receives 0...1 as whisper.cpp prints its progress (needs its `-pp` flag).
+    public init(onProgress: (@Sendable (Double) -> Void)? = nil) {
+        self.onProgress = onProgress
+    }
 
     public func run(executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int, isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
         let process = Process()
@@ -154,7 +159,12 @@ public final class FoundationLocalTranscriptionProcessRunner: LocalTranscription
         let capturedStdout = BoundedData(limit: maximumOutputBytes)
         let capturedStderr = BoundedData(limit: maximumOutputBytes)
         stdout.fileHandleForReading.readabilityHandler = { capturedStdout.append($0.availableData) }
-        stderr.fileHandleForReading.readabilityHandler = { capturedStderr.append($0.availableData) }
+        let progress = onProgress.map { WhisperProgressScanner(report: $0) }
+        stderr.fileHandleForReading.readabilityHandler = {
+            let chunk = $0.availableData
+            capturedStderr.append(chunk)
+            progress?.feed(chunk)
+        }
         process.executableURL = executableURL
         process.arguments = arguments
         process.standardOutput = stdout
@@ -187,6 +197,37 @@ public final class FoundationLocalTranscriptionProcessRunner: LocalTranscription
             _ = kill(process.processIdentifier, SIGKILL)
             process.waitUntilExit()
         }
+    }
+}
+
+/// Reads whisper.cpp's "progress =  45%" lines out of its stderr as they arrive, and reports each rise once.
+final class WhisperProgressScanner: @unchecked Sendable {
+    private let report: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var tail = ""
+    private var last = -1.0
+
+    init(report: @escaping @Sendable (Double) -> Void) { self.report = report }
+
+    func feed(_ data: Data) {
+        lock.lock()
+        // A line can arrive split across chunks, so keep the end of what came before.
+        tail = String((tail + String(decoding: data, as: UTF8.self)).suffix(400))
+        let value = Self.percent(in: tail)
+        let isNew = value.map { $0 > last } ?? false
+        if let value, isNew { last = value }
+        lock.unlock()
+        if let value, isNew { report(value) }
+    }
+
+    /// The highest percentage in `text`, as 0...1 (progress only goes up).
+    static func percent(in text: String) -> Double? {
+        guard let regex = try? NSRegularExpression(pattern: #"progress\s*=\s*(\d{1,3})\s*%"#) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        let values = regex.matches(in: text, range: range).compactMap { match in
+            Range(match.range(at: 1), in: text).flatMap { Double(text[$0]) }
+        }
+        return values.max().map { min(100, $0) / 100 }
     }
 }
 

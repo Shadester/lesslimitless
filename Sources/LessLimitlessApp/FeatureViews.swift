@@ -108,7 +108,7 @@ struct LibraryView: View {
             }
             .navigationTitle("Library")
             .toolbar {
-                if let total = library.transcriptionQueueTotal {
+                if let total = library.transcriptionQueueTotal, total > 1 {
                     ToolbarItem {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
@@ -216,17 +216,16 @@ private struct LibraryRecordingRow: View {
     @EnvironmentObject private var library: LibraryController
     let recording: LibraryRecording
 
-    private var isTranscribing: Bool { library.transcribingID == recording.id }
+    private var activity: Activity? { library.activity(for: recording.id) }
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: sourceSymbol).foregroundStyle(Color.accentColor).frame(width: 26)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(recording.title).font(.headline)
-                    if isTranscribing { ProgressView().controlSize(.small) }
-                }
-                if let preview = recording.semanticPreview {
+                Text(recording.title).font(.headline)
+                if let activity {
+                    ActivityLine(activity: activity).foregroundStyle(Color.accentColor)
+                } else if let preview = recording.semanticPreview {
                     Text(preview).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
                 } else {
                     Text(statusText)
@@ -254,7 +253,9 @@ private struct LibraryRecordingRow: View {
     private var statusText: String {
         switch recording.processingState {
         case .ready: "No speech detected"
-        default: recording.processingState.rawValue.capitalized
+        case .captured, .queued: recording.mediaRelativePath == nil ? "No audio" : "Waiting to be transcribed"
+        case .processing: "Transcribing…"
+        case .failed: "Transcription failed. Right-click and choose Transcribe Again."
         }
     }
 
@@ -517,6 +518,14 @@ struct PendantView: View {
                             .disabled(client.state == .connecting || client.state == .discoveringServices)
                         Button("Stop Using Bluetooth") { client.disable() }
                     }
+                }
+
+                if client.state == .scanning || client.state == .connecting || client.state == .discoveringServices {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(client.state == .scanning ? "Looking for your pendant…" : "Connecting to the pendant…")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
 
                 if let syncPhase = sync.phase {

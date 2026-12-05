@@ -9,7 +9,10 @@ final class LibraryController: ObservableObject {
     @Published private(set) var searchResults: [LibrarySearchResult] = []
     @Published private(set) var errorMessage: String?
     @Published private(set) var activeRecordingID: UUID?
-    @Published private(set) var transcribingID: UUID?
+    /// What the app is busy with right now.
+    @Published private(set) var activities: [Activity] = []
+    /// The recording being transcribed, if any.
+    var transcribingID: UUID? { activities.first { $0.kind == .transcribing }?.recordingID }
     @Published private(set) var transcriptionQueueTotal: Int?
     @Published private(set) var transcriptionQueueCompleted = 0
     private var isProcessingQueue = false
@@ -33,7 +36,10 @@ final class LibraryController: ObservableObject {
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
         if store != nil { watchLibraryDirectory() }
-        Task { await reload() }
+        Task {
+            await reload()
+            await recoverInterruptedWork()
+        }
     }
 
     /// Reloads when anything else (the `lesslimitless` CLI) rewrites `library.json`. The store
@@ -62,6 +68,44 @@ final class LibraryController: ObservableObject {
 
     /// Where the library lives on disk, for "Show in Finder".
     var libraryFolder: URL { rootURL }
+
+    func activity(for recordingID: UUID) -> Activity? {
+        activities.first { $0.recordingID == recordingID }
+    }
+
+    private func begin(_ kind: Activity.Kind, recording: UUID? = nil) -> UUID {
+        let activity = Activity(kind: kind, recordingID: recording)
+        activities.append(activity)
+        return activity.id
+    }
+
+    /// Carries progress from the transcription thread back to the main actor without holding the controller.
+    private final class ProgressRelay: @unchecked Sendable {
+        private weak var controller: LibraryController?
+        private let activity: UUID
+        init(_ controller: LibraryController, activity: UUID) { self.controller = controller; self.activity = activity }
+        func report(_ fraction: Double) {
+            Task { @MainActor [controller, activity] in controller?.setProgress(fraction, for: activity) }
+        }
+    }
+
+    private func setProgress(_ progress: Double, for activity: UUID) {
+        if let index = activities.firstIndex(where: { $0.id == activity }) { activities[index].progress = progress }
+    }
+
+    private func end(_ activity: UUID) {
+        activities.removeAll { $0.id == activity }
+    }
+
+    /// A transcription cut off by quitting leaves its recording marked as processing for good; at launch
+    /// nothing is running, so put those back in the queue.
+    private func recoverInterruptedWork() async {
+        guard let store else { return }
+        for recording in recordings where recording.processingState == .processing {
+            _ = try? await store.update(id: recording.id) { $0.processingState = .captured }
+        }
+        await reload()
+    }
 
     func reload() async {
         guard let store else { hasLoaded = true; return }
@@ -107,6 +151,8 @@ final class LibraryController: ObservableObject {
 
     func delete(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
         guard let store else { return }
+        let activity = begin(.deleting, recording: recording.id)
+        defer { end(activity) }
         // Pages first: deleting the recording first and failing here would let the next
         // sync rebuild it from the vault.
         await forgetPendantData(of: [recording], encounterGapMilliseconds: encounterGapMilliseconds)
@@ -122,6 +168,8 @@ final class LibraryController: ObservableObject {
     /// summary, tasks, notes and tags stay, and later syncs leave the recording alone.
     func deleteAudio(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
         guard let store, recording.mediaRelativePath != nil else { return }
+        let activity = begin(.deleting, recording: recording.id)
+        defer { end(activity) }
         guard let keys = await purgeVaultPages(of: [recording], encounterGapMilliseconds: encounterGapMilliseconds) else {
             errorMessage = "Could not remove this recording's pendant pages, so its audio was kept"
             return
@@ -143,6 +191,8 @@ final class LibraryController: ObservableObject {
     @discardableResult
     func deleteRecordings(ids: Set<UUID>, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
         guard let store else { return 0 }
+        let activity = begin(.deleting)
+        defer { end(activity) }
         let doomed = recordings.filter { ids.contains($0.id) }
         await forgetPendantData(of: doomed, encounterGapMilliseconds: encounterGapMilliseconds)
         var count = 0
@@ -310,6 +360,8 @@ final class LibraryController: ObservableObject {
         case .systemAudio: source = .systemAudio
         case .application(let application): source = .macApplication(name: application.name)
         }
+        let activity = begin(.saving)
+        defer { end(activity) }
         do {
             let asset = try await CaptureFinalizer.finalize(directory: standardized)
             let relative = String(asset.standardizedFileURL.path.dropFirst(rootPath.count))
@@ -336,6 +388,8 @@ final class LibraryController: ObservableObject {
         }
         do { try await store.update(id: recording.id) { $0.processingState = .processing }; await reload() }
         catch { errorMessage = "Could not queue transcription"; return }
+        let activity = begin(.transcribing, recording: recording.id)
+        defer { end(activity) }
 
         let configuredJob = LocalTranscriptionJob(
             executableURL: job.executableURL,
@@ -346,8 +400,10 @@ final class LibraryController: ObservableObject {
             expectsTimestampedJSON: job.expectsTimestampedJSON
         )
         do {
+            let relay = ProgressRelay(self, activity: activity)
             let result = try await Task.detached(priority: .utility) {
-                try LocalTranscriptionEngine().transcribe(configuredJob)
+                let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
+                return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
             }.value
             try await store.update(id: recording.id) {
                 $0.transcriptSegments = result.segments
@@ -373,6 +429,8 @@ final class LibraryController: ObservableObject {
             errorMessage = "Transcribe this recording before generating a summary"
             return
         }
+        let activity = begin(.summarizing, recording: recording.id)
+        defer { end(activity) }
         do {
             let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language)
             var artifactText = parsed.summary
@@ -428,10 +486,9 @@ final class LibraryController: ObservableObject {
         isProcessingQueue = true
         transcriptionQueueTotal = recordings.count { $0.processingState == .captured && $0.mediaRelativePath != nil }
         transcriptionQueueCompleted = 0
-        defer { isProcessingQueue = false; transcribingID = nil; transcriptionQueueTotal = nil }
+        defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
 
         while !isCuttingConversations, let next = recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil }) {
-            transcribingID = next.id
             await transcribe(next, job: job)
             if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
                 await generateSummary(updated, backend: summaryBackend)
@@ -453,10 +510,9 @@ final class LibraryController: ObservableObject {
         let targets = recordings.filter { $0.mediaRelativePath != nil }
         transcriptionQueueTotal = targets.count
         transcriptionQueueCompleted = 0
-        defer { isProcessingQueue = false; transcribingID = nil; transcriptionQueueTotal = nil }
+        defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
 
         for recording in targets {
-            transcribingID = recording.id
             await transcribe(recording, job: job)
             if let summaryBackend, let updated = recordings.first(where: { $0.id == recording.id }), updated.processingState == .ready {
                 await generateSummary(updated, backend: summaryBackend)
@@ -552,6 +608,8 @@ extension LibraryController {
         guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return false }
         isCuttingConversations = true
         defer { isCuttingConversations = false }
+        let activity = begin(.cutting, recording: recording.id)
+        defer { end(activity) }
 
         // Where each requested time falls on the pendant's pages. Cutting never goes into the chosen line:
         // the audio starts at the page boundary at or just before the time.
@@ -635,6 +693,8 @@ extension LibraryController {
         guard !between else { errorMessage = "Only recordings that follow each other can be merged. Select the ones in between too."; return false }
         isCuttingConversations = true
         defer { isCuttingConversations = false }
+        let activity = begin(.cutting, recording: first.id)
+        defer { end(activity) }
 
         // Each later recording is joined at the first page it starts with; look before changing anything.
         struct Plan { let joinKeys: [String]; let offsets: [TimeInterval] }

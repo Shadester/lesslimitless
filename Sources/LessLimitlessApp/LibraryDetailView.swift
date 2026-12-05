@@ -15,7 +15,8 @@ struct LibraryDetailView: View {
     @State private var cutNotice: String?
     @StateObject private var playback = LibraryPlaybackController()
 
-    private var isWorking: Bool { library.transcribingID == draft.id || library.isCuttingConversations }
+    private var activity: Activity? { library.activity(for: draft.id) }
+    private var isWorking: Bool { activity != nil || library.isCuttingConversations }
     /// Why this recording can't be cut or merged, or nil if it can.
     private var cutBlocker: String? { library.conversationEditBlocker(for: draft) }
 
@@ -42,6 +43,7 @@ struct LibraryDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                if let activity { activityBanner(activity) }
                 if let summary = draft.latestSummary { summaryCard(summary) }
                 notesCard
                 if !draft.actionItems.isEmpty { actionItemsCard }
@@ -184,6 +186,18 @@ struct LibraryDetailView: View {
         parts.append(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
         if draft.mediaRelativePath == nil { parts.append("Audio deleted") }
         return parts.joined(separator: " · ")
+    }
+
+    private func activityBanner(_ activity: Activity) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ActivityLine(activity: activity).font(.callout)
+            if activity.kind == .transcribing, !draft.transcriptSegments.isEmpty {
+                Text("The current transcript stays until the new one is ready.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var notesCard: some View {
