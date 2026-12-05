@@ -37,6 +37,7 @@ public final class PendantClient: NSObject, ObservableObject {
     @Published public private(set) var lastPayloadByteCount: Int?
     @Published public private(set) var storedPageCount = 0
     @Published public private(set) var pageVaultError: String?
+    private var pageStoreFailureCount = 0
     /// True once no new page has arrived for `idleThreshold`, suggesting the pendant has
     /// finished streaming its stored backlog. The device sends no explicit "done" signal.
     @Published public private(set) var isSyncIdle = false
@@ -109,6 +110,8 @@ public final class PendantClient: NSObject, ObservableObject {
 
     public func connect(to identifier: UUID) {
         bootstrapEncryptionRetryCount = 0
+        pageStoreFailureCount = 0
+        pageVaultError = nil
         guard state == .scanning || state == .disconnected else {
             lastEvent = "A pendant connection is already in progress"
             return
@@ -513,7 +516,11 @@ extension PendantClient: CBPeripheralDelegate {
                         self.lastEvent = "Received pendant data"
                     }
                 } catch {
-                    self.pageVaultError = "Could not preserve a received pendant page locally"
+                    // Several unrelated failures land here (a page the pendant flagged as bad,
+                    // a missing field, a disk error); say which, and how many, instead of
+                    // blaming local storage for all of them.
+                    self.pageStoreFailureCount += 1
+                    self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
                     self.lastEvent = self.pageVaultError ?? "Local page vault error"
                 }
                 self.onPayload?(payload)
