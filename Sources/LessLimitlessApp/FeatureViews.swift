@@ -566,6 +566,10 @@ struct SettingsView: View {
                 Text("Files rely on FileVault until an encrypted-library mode is added.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("About") {
+                let info = Bundle.main.infoDictionary
+                LabeledContent("Version", value: "\(info?["CFBundleShortVersionString"] as? String ?? "dev") (\(info?["CFBundleVersion"] as? String ?? "0"))")
+            }
             if let status = settings.statusMessage {
                 Section { Text(status).foregroundStyle(.secondary) }
             }
