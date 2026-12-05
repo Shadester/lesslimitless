@@ -2,6 +2,7 @@ import Domain
 import SwiftUI
 
 struct AppShellView: View {
+    @EnvironmentObject private var settings: AppSettingsController
     @State private var selection: Destination? = .library
 
     var body: some View {
@@ -12,7 +13,7 @@ struct AppShellView: View {
             }
             .navigationTitle("Less Limitless")
             .safeAreaInset(edge: .bottom) {
-                Label("Local only · Preview", systemImage: "lock.fill")
+                Label(settings.privacyStatus.text, systemImage: settings.privacyStatus.symbol)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding()

@@ -106,6 +106,25 @@ final class AppSettingsController: ObservableObject {
         }
     }
 
+    /// What the sidebar footer says about where transcript text can go. Audio and
+    /// transcription never leave the Mac; only summaries can, and only to the
+    /// configured provider.
+    var privacyStatus: (text: String, symbol: String) {
+        let local = (text: "Local only", symbol: "lock.fill")
+        guard summaryBackend != nil else { return local }
+        let destination: String
+        switch summaryProviderKind {
+        case .httpEndpoint:
+            let host = URL(string: llmEndpoint)?.host?.lowercased() ?? ""
+            if OptionalLLMProvider.isLoopback(host) { return local }
+            destination = host
+        case .claudeCLI: destination = "Anthropic"
+        case .codexCLI: destination = "OpenAI"
+        }
+        let text = autoSummarize ? "Summaries sent to \(destination)" : "Summaries sent to \(destination) on request"
+        return (text, "icloud.and.arrow.up")
+    }
+
     private static func resolveExecutable(_ name: String) -> String? {
         let envPath = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         let searchDirectories = envPath.split(separator: ":").map(String.init)

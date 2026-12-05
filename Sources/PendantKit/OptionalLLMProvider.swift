@@ -116,7 +116,7 @@ public struct OptionalLLMProvider: Sendable {
         return url
     }
 
-    private static func isLoopback(_ host: String) -> Bool {
+    public static func isLoopback(_ host: String) -> Bool {
         host == "localhost" || host == "127.0.0.1" || host == "::1"
     }
 }
