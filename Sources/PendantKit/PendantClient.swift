@@ -34,6 +34,10 @@ public final class PendantClient: NSObject, ObservableObject {
     @Published public private(set) var connectedName: String?
     @Published public private(set) var batteryPercent: Int?
     @Published public private(set) var lastEvent = "Bluetooth is disabled"
+    /// True when the last connection failed because the Mac and the pendant disagree about their pairing,
+    /// for example after the pendant was reset. Only removing the pendant under System Settings > Bluetooth
+    /// fixes it; an app cannot remove a pairing itself.
+    @Published public private(set) var needsPairingReset = false
     @Published public private(set) var lastPayloadByteCount: Int?
     @Published public private(set) var storedPageCount = 0
     /// The pendant's own report: pages used, and whether it is listening or recording.
@@ -109,6 +113,7 @@ public final class PendantClient: NSObject, ObservableObject {
         candidates = []
         discovered = [:]
         state = .scanning
+        needsPairingReset = false
         lastEvent = "Scanning for pendants"
         central.scanForPeripherals(
             withServices: [CBUUID(string: PendantUUIDs.audioService)],
@@ -136,6 +141,7 @@ public final class PendantClient: NSObject, ObservableObject {
         connectedPeripheral = peripheral
         peripheral.delegate = self
         state = .connecting
+        needsPairingReset = false
         lastEvent = "Connecting to \(peripheral.name ?? "Pendant")"
         central.connect(peripheral, options: nil)
     }
@@ -432,6 +438,12 @@ extension PendantClient: CBCentralManagerDelegate {
     ) {
         Task { @MainActor in
             guard self.central === central, self.connectedPeripheral === peripheral else { return }
+            if (error as? CBError)?.code == .peerRemovedPairingInformation {
+                // The pendant forgot this Mac (it was reset) but the Mac still holds the old pairing.
+                self.failConnection("The pendant was reset and no longer knows this Mac.")
+                self.needsPairingReset = true
+                return
+            }
             self.failConnection(error.map { "Connection failed: \($0.localizedDescription)" } ?? "Connection failed")
         }
     }
@@ -611,6 +623,7 @@ extension PendantClient: CBPeripheralDelegate {
                 }
                 if let attCode = (error as? CBATTError)?.code, bondingHandshakeCodes.contains(attCode) {
                     self.failConnection("Pairing did not complete (\(error.localizedDescription)). Remove the pendant under System Settings > Bluetooth, then connect again and accept the pairing prompt.")
+                    self.needsPairingReset = true
                     return
                 }
                 self.failConnection("Pendant write failed: \(error.localizedDescription)")

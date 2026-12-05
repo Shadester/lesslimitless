@@ -441,6 +441,8 @@ struct PendantView: View {
                     Label("Device", systemImage: "sensor")
                 }
 
+                if client.needsPairingReset { PairingResetCallout() }
+
                 if !client.candidates.isEmpty, client.state != .ready {
                     GroupBox("Nearby pendants") {
                         VStack(spacing: 8) {
@@ -892,6 +894,42 @@ struct WhisperModelPicker: View {
     }
 }
 
+/// Shown when the Mac and the pendant disagree about their pairing (the pendant was reset, so it has
+/// forgotten this Mac, which still remembers it). Only System Settings can remove the old pairing.
+private struct PairingResetCallout: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("This Mac still has the pendant's old pairing", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline).foregroundStyle(.orange)
+            Text("A blue light means the pendant is ready to pair, but it was reset and no longer knows this Mac. Remove the old pairing, then connect again:")
+                .font(.callout)
+            VStack(alignment: .leading, spacing: 4) {
+                step(1, "Open Bluetooth settings.")
+                step(2, "Find the pendant in the list, press its (i) button and choose Forget This Device.")
+                step(3, "Come back here, press Scan Again, then Connect. Accept the pairing prompt.")
+            }
+            Button("Open Bluetooth Settings") { openBluetoothSettings() }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(number).").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary).frame(width: 18, alignment: .trailing)
+            Text(text).font(.callout)
+        }
+    }
+
+    private func openBluetoothSettings() {
+        // The pane's address differs between macOS versions; try the current one, then the older one.
+        for address in ["x-apple.systempreferences:com.apple.Bluetooth-Settings.extension", "x-apple.systempreferences:com.apple.preference.bluetooth"] {
+            if let url = URL(string: address), NSWorkspace.shared.open(url) { return }
+        }
+    }
+}
+
 /// Pendant hardware help, in short sections: pairing, reset, light colors, listening. From Limitless's own help
 /// articles (see docs/PENDANT_HARDWARE.md) and community guides; not tested on every firmware. This app only
 /// reads the pendant (and frees pages if you turn that on), so it cannot reset or pair it for you.
@@ -917,6 +955,7 @@ private struct PendantHelp: View {
                         "A blue light means it is ready to pair."
                     ])
                     note("A reset deletes recordings that have not synced. Sync first.", warning: true)
+                    note("After a reset, also remove the pendant under System Settings > Bluetooth on this Mac. Otherwise connecting fails with \"Peer removed pairing information\".")
                 }
                 section("Light colors", symbol: "lightbulb") {
                     VStack(alignment: .leading, spacing: 6) {

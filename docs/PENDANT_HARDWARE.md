@@ -28,6 +28,14 @@ A reset deletes recordings that have not synced.
 - If the old device is gone, reset the pendant.
 - Unplug it from the charger first, because the orange charging light makes the reset colors confusing.
 
+## On the Mac after a reset
+
+This is from using the app, not from Limitless. A reset pendant forgets every device it was paired with,
+but macOS keeps its own copy of the pairing. Connecting then fails with "Peer removed pairing information"
+even though the light is blue. Remove the pendant under System Settings > Bluetooth (the (i) button, then
+Forget This Device), press Scan Again in the app, and connect. An app cannot remove a pairing itself. The
+Pendant page shows these steps, with a button that opens Bluetooth settings, when this happens.
+
 ## Sources
 
 - [What do the different Pendant LED / light colors mean?](https://help.limitless.ai/en/articles/10542073-what-do-the-different-pendant-led-light-colors-mean)
