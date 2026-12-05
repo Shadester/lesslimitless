@@ -8,6 +8,9 @@ struct AppShellView: View {
     @EnvironmentObject private var client: PendantClient
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var sync: PendantSyncCoordinator
+    /// What the sidebar shows as selected and the detail shows. Kept as view state so a click updates both
+    /// at once; `AppNavigation` mirrors it for the menu commands (⌘1…⌘4).
+    @State private var selection: Destination? = .library
 
     private var visibleDestinations: [Destination] {
         Destination.allCases.filter { $0 != .record || settings.showMacRecording }
@@ -15,10 +18,7 @@ struct AppShellView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(visibleDestinations, selection: Binding(
-                get: { Optional(navigation.destination) },
-                set: { if let destination = $0 { navigation.destination = destination } }
-            )) { destination in
+            List(visibleDestinations, selection: $selection) { destination in
                 Label(destination.title, systemImage: destination.symbol)
                     .tag(destination)
             }
@@ -30,8 +30,15 @@ struct AppShellView: View {
                     .padding()
             }
         } detail: {
-            destinationView(navigation.destination)
-                .id(navigation.destination)
+            let current = selection ?? .library
+            destinationView(current)
+                .id(current)
+        }
+        .onChange(of: selection) { _, new in
+            if let new, new != navigation.destination { navigation.destination = new }
+        }
+        .onChange(of: navigation.destination) { _, new in
+            if selection != new { selection = new }
         }
         .navigationSplitViewStyle(.balanced)
         .onChange(of: settings.showMacRecording) { _, shown in
