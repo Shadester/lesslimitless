@@ -62,8 +62,12 @@ struct LibraryDetailView: View {
         .safeAreaInset(edge: .bottom) { if draft.mediaRelativePath != nil { playerBar } }
         .navigationTitle(draft.title)
         .toolbar {
+            // Its own item with a button-sized frame, so the spinner sits centred in its capsule instead of
+            // being squeezed in beside the Share button.
+            ToolbarItem {
+                if isWorking { ProgressView().controlSize(.small).frame(width: 28, height: 28) }
+            }
             ToolbarItemGroup {
-                if isWorking { ProgressView().controlSize(.small) }
                 // Transcription and summaries run by themselves after a sync; these only
                 // appear when one is missing (it failed, or there was no model or provider yet).
                 if needsTranscript {
