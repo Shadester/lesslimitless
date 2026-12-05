@@ -173,12 +173,8 @@ final class LibraryController: ObservableObject {
                 vaultRootURL: vaultRootURL,
                 assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
             ) else { return nil }
-            var keys: [String] = []
-            for recording in pendant {
-                guard let key = recording.pendantEncounterKey ?? pipeline.encounterKey(startingAt: recording.startedAt) else { continue }
-                do { try pipeline.removePages(forEncounterKey: key) } catch { return nil }
-                keys.append(key)
-            }
+            let keys = pendant.compactMap { $0.pendantEncounterKey ?? pipeline.encounterKey(startingAt: $0.startedAt) }
+            do { try pipeline.removePages(forEncounterKeys: keys) } catch { return nil }
             return keys
         }.value
     }

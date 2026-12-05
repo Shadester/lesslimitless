@@ -303,7 +303,7 @@ public struct PendantVaultSessionPipeline {
     /// The key of the vault encounter whose first page was recorded at `date`: how a
     /// recording imported before encounter keys existed finds its pages.
     public func encounterKey(startingAt date: Date) -> String? {
-        loadAndAssemble().assembly.sessions.first { session in
+        timestampSessions().first { session in
             guard let first = session.contributions.compactMap(\.timestamp).min() else { return false }
             return Date(timeIntervalSince1970: Double(first) / 1_000) == date
         }.map(Self.encounterKey(for:))
@@ -313,14 +313,37 @@ public struct PendantVaultSessionPipeline {
     /// user-approved deletion; see `PendantPageLedger.remove`. Returns the pages removed.
     @discardableResult
     public func removePages(forEncounterKey key: String) throws -> Int {
-        guard let session = loadAndAssemble().assembly.sessions.first(where: { Self.pageKeys(for: $0).contains(key) }) else { return 0 }
-        return try ledger.remove(session.contributions.map(\.identity))
+        try removePages(forEncounterKeys: [key])
+    }
+
+    /// Removes the pages of every encounter that any of `keys` belongs to, working out the encounters once.
+    @discardableResult
+    public func removePages(forEncounterKeys keys: [String]) throws -> Int {
+        let wanted = Set(keys)
+        let identities = timestampSessions()
+            .filter { !wanted.isDisjoint(with: Self.pageKeys(for: $0)) }
+            .flatMap { $0.contributions.map(\.identity) }
+        return identities.isEmpty ? 0 : try ledger.remove(identities)
+    }
+
+    /// The encounters as the assembler cuts them, built from page timestamps alone (no audio). Much
+    /// cheaper than `loadAndAssemble` for questions about which pages belong together. Pages of a
+    /// recording group with a failed page are left out, as in `loadAndAssemble`.
+    private func timestampSessions() -> [PendantSessionManifest] {
+        let records = ledger.records
+        let failed = Set(records.filter { $0.state == .failed }.map { GroupKey($0.identity) })
+        let usable = records.filter { !failed.contains(GroupKey($0.identity)) }
+        let timestamps = PendantPageIndex.timestamps(for: usable, ledger: ledger, parser: parser)
+        let pages = usable.map {
+            PendantSessionPage(identity: $0.identity, summary: FlashPageSummary(timestamp: timestamps[$0.identity], bootUptime: nil, chunks: []))
+        }
+        return assembler.assemble(pages).sessions
     }
 
     /// The key of the first page of the encounter that `key` belongs to, as the assembler cuts it now.
     /// A join is stored against this page, because it is the one that follows the cut.
     public func currentEncounterKey(for key: String) -> String? {
-        loadAndAssemble().assembly.sessions.first(where: { Self.pageKeys(for: $0).contains(key) }).map(Self.encounterKey(for:))
+        timestampSessions().first(where: { Self.pageKeys(for: $0).contains(key) }).map(Self.encounterKey(for:))
     }
 
     /// Where each page's audio starts inside its encounter's audio, in seconds. The encounter's audio is

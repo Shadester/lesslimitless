@@ -110,6 +110,9 @@ public final class PendantPageLedger {
         try self.init(rootURL: root)
     }
 
+    /// The vault folder this ledger lives in.
+    public var rootDirectory: URL { rootURL }
+
     public var records: [PendantPageRecord] {
         lock.lock(); defer { lock.unlock() }
         return recordsByIdentity.values.sorted { $0.receivedAt < $1.receivedAt }

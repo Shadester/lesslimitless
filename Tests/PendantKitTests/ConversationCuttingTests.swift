@@ -90,6 +90,43 @@ final class ConversationCuttingTests: XCTestCase {
         XCTAssertEqual(try PendantPageLedger(rootURL: vault).records.map(\.identity).sorted { $0.sequence < $1.sequence }, Array(identities[0..<2]))
     }
 
+    func testRemovingEncountersUsesTheTimestampIndexAndHandlesSeveralAtOnce() throws {
+        let vault = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let ledger = try PendantPageLedger(rootURL: vault)
+        // Two encounters ten minutes apart (sequences 0-1 and 2-3), and a third, separate recording group.
+        let packets = try encodedPackets(frameSizes: [320, 320, 320, 320, 320])
+        let identities = (0..<4).map { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: $0, pageIndex: $0) }
+        let stranger = PendantPageIdentity(deviceID: "d", sessionID: "other", runID: "r", sequence: 0, pageIndex: 0)
+        let times: [UInt64] = [1_000, 2_000, 700_000, 701_000]
+        for (index, identity) in identities.enumerated() { _ = try ledger.ingest(opusPage(timestamp: times[index], opus: packets[index]), for: identity) }
+        _ = try ledger.ingest(opusPage(timestamp: 1_500_000, opus: packets[4]), for: stranger)
+
+        let pipeline = try PendantVaultSessionPipeline(ledger: ledger)
+        XCTAssertEqual(pipeline.encounterKey(startingAt: Date(timeIntervalSince1970: 700)), identities[2].stableKey)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: vault.appendingPathComponent("page-index.json").path), "the index is written the first time")
+
+        // Both encounters in one call, without touching the third group.
+        XCTAssertEqual(try pipeline.removePages(forEncounterKeys: [identities[0].stableKey, identities[3].stableKey]), 4)
+        XCTAssertEqual(try PendantPageLedger(rootURL: vault).records.map(\.identity), [stranger])
+        XCTAssertEqual(try pipeline.removePages(forEncounterKeys: ["encounter-unknown"]), 0)
+    }
+
+    func testAFailedPageLeavesItsRecordingGroupUntouchedByRemoval() throws {
+        let vault = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let ledger = try PendantPageLedger(rootURL: vault)
+        let packets = try encodedPackets(frameSizes: [320, 320])
+        let a = PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: 0, pageIndex: 0)
+        let b = PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: 1, pageIndex: 1)
+        _ = try ledger.ingest(opusPage(timestamp: 1_000, opus: packets[0]), for: a)
+        _ = try ledger.ingest(opusPage(timestamp: 2_000, opus: packets[1]), for: b)
+        try ledger.markFailed(b, reason: "corrupt")
+        // Same rule as the full load: a group with a failed page is quarantined, so nothing is removed.
+        XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger).removePages(forEncounterKeys: [a.stableKey]), 0)
+        XCTAssertEqual(ledger.records.count, 2)
+    }
+
     private func page(_ sequence: Int, timestamp: UInt64) -> PendantSessionPage {
         let audio = FlashPageAudio(
             pcmOmni: nil, pcmDirectional: nil, pcmBeamforming: nil,
