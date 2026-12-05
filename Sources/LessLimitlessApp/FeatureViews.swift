@@ -401,7 +401,12 @@ struct PendantView: View {
                             DetailLine(label: "Sync status", value: client.isSyncIdle ? "Looks complete (no new pages recently)" : "Receiving pages…")
                         }
                         Divider()
-                        Label("Read-only sync never acknowledges or erases pendant pages.", systemImage: "externaldrive.badge.checkmark")
+                        Label(
+                            settings.freePendantStorageAfterSync
+                                ? "After a sync, pages safely stored on this Mac are deleted from the pendant."
+                                : "Read-only sync never acknowledges or erases pendant pages.",
+                            systemImage: settings.freePendantStorageAfterSync ? "externaldrive.badge.minus" : "externaldrive.badge.checkmark"
+                        )
                             .foregroundStyle(.secondary)
                     }.padding(8)
                 } label: {
@@ -627,14 +632,14 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Local transcription") {
-                TextField("whisper.cpp executable", text: $settings.whisperExecutablePath)
-                TextField("Model file", text: $settings.whisperModelPath)
                 Picker("Spoken language", selection: $settings.transcriptionLanguage) {
                     ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
                 }
                 WhisperModelPicker()
-                Text("The whisper.cpp engine ships with the app; models (multilingual, Swedish + English) are downloaded on demand. Auto-detect looks at only the first 30 seconds, so a recording that switches languages partway through may need the override above. Smaller models occasionally mistranscribe noise/silence as gibberish text in an unrelated language; larger ones make that rarer, at the cost of a bigger download and slower transcription.")
-                    .font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("Advanced") {
+                    TextField("whisper.cpp executable", text: $settings.whisperExecutablePath)
+                    TextField("Model file", text: $settings.whisperModelPath)
+                }
             }
             Section("Pendant") {
                 Picker("Start a new recording after", selection: $settings.encounterGapMinutes) {
@@ -645,9 +650,7 @@ struct SettingsView: View {
                     Text("10 minutes").tag(10.0)
                 }
                 Toggle("Free pendant storage after syncing", isOn: $settings.freePendantStorageAfterSync)
-                Text("After a sync, the pendant is told it can delete the pages that are safely stored on this Mac. This cannot be undone: the copy on this Mac becomes the only one, and deleting a recording here deletes its audio for good. Pages that failed to store, or arrived out of order, are left on the pendant.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("The pendant stores only speech, so it cannot tell turning it off from a quiet stretch. A pause at least this long between speech starts a new recording; a shorter one keeps it in the same recording. Applies the next time you sync. Too short a value splits conversations at natural pauses.")
+                Text("Deletes pages from the pendant once they're safely stored here. Can't be undone.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Summary provider") {
@@ -660,30 +663,24 @@ struct SettingsView: View {
                     TextField("Model", text: $settings.llmModel)
                     SecureField("API key (Keychain)", text: $settings.providerKeyDraft)
                     Button("Save API Key in Keychain") { settings.saveProviderKey() }
-                    Text("Only transcript text is sent. HTTP is allowed only for localhost; remote endpoints must use HTTPS. Redirects and Limitless hosts are blocked.")
-                        .font(.caption).foregroundStyle(.secondary)
                 case .claudeCLI:
                     TextField("claude executable", text: $settings.claudeExecutablePath)
-                    Text(settings.claudeExecutablePath.isEmpty ? "Not found. Install the claude CLI or set the path above." : "Uses your logged-in Claude subscription via the claude CLI. Each summary counts against its rate limits.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if settings.claudeExecutablePath.isEmpty {
+                        Text("Not found. Install the claude CLI or set its path.").font(.caption).foregroundStyle(.secondary)
+                    }
                 case .codexCLI:
                     TextField("codex executable", text: $settings.codexExecutablePath)
-                    Text(settings.codexExecutablePath.isEmpty ? "Not found. Install the codex CLI or set the path above." : "Uses your logged-in ChatGPT/Codex subscription via the codex CLI. Each summary counts against its rate limits.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if settings.codexExecutablePath.isEmpty {
+                        Text("Not found. Install the codex CLI or set its path.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Toggle("Auto-summarize after transcription", isOn: $settings.autoSummarize)
-                Text("When on, every new recording's transcript is sent to the provider above as soon as it's transcribed.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Storage") {
                 LabeledContent("Library", value: "Application Support/LessLimitless")
-                Text("Files rely on FileVault until an encrypted-library mode is added.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Mac audio") {
                 Toggle("Show Mac audio recording", isOn: $settings.showMacRecording)
-                Text("Adds a Record tab for capturing system or app audio on this Mac. The app is built around the pendant, so this is off by default.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("About") {
                 let info = Bundle.main.infoDictionary

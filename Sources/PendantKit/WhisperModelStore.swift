@@ -15,8 +15,8 @@ public enum WhisperModel: String, CaseIterable, Identifiable, Sendable {
     public var title: String { rawValue.capitalized }
     public var summary: String {
         switch self {
-        case .small: "Fastest. Good for clear speech; more mistakes on noise and quiet audio."
-        case .large: "Most accurate and rarely hallucinates on noise (v3 turbo). Slower, bigger download."
+        case .small: "Fastest. More mistakes on noise."
+        case .large: "Most accurate. Slower, bigger download."
         }
     }
     public var url: URL { URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(fileName)")! }
