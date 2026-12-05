@@ -480,6 +480,20 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Names a diarized label ("Speaker 1") everywhere it shows. A blank name goes back to the label.
+    func renameSpeaker(of id: UUID, label: String, to name: String) async {
+        guard let store else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try await store.update(id: id) { latest in
+                if trimmed.isEmpty { latest.speakerNames[label] = nil } else { latest.speakerNames[label] = trimmed }
+            }
+            await reload()
+        } catch {
+            errorMessage = "Could not rename the speaker"
+        }
+    }
+
     /// Replaces the text of the latest summary with the user's own wording, and marks it as edited so a
     /// regeneration can ask first. With no summary yet, the text becomes one.
     func editSummary(of id: UUID, text: String) async {
@@ -502,7 +516,7 @@ final class LibraryController: ObservableObject {
 
     func generateSummary(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         guard let store else { return }
-        let transcript = MeetingSummarizer.transcriptText(recording.transcriptSegments)
+        let transcript = MeetingSummarizer.transcriptText(recording.transcriptSegments, names: recording.speakerNames)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             errorMessage = "Transcribe this recording before generating a summary"
             return
@@ -516,7 +530,7 @@ final class LibraryController: ObservableObject {
                 latest.generatedArtifacts.append(artifact)
                 latest.decisions = parsed.decisions
                 latest.openQuestions = parsed.openQuestions
-                latest.speakerNames.merge(parsed.speakers) { _, new in new }
+                latest.speakerNames.merge(parsed.speakers) { yours, _ in yours } // a name already set, by hand or earlier, is kept
                 // Re-summarizing (manual re-click, or after a re-transcribe) reruns this
                 // whole method, so a naive replace would reset every item back to .open.
                 // Carry over completion by matching normalized text against the previous

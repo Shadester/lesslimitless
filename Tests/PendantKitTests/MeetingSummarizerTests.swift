@@ -43,6 +43,15 @@ extension MeetingSummarizerTests {
         XCTAssertEqual(text, "[00:05] Speaker 1: Hej\n[01:05] Tjena")
     }
 
+    func testTranscriptTextUsesGivenSpeakerNames() {
+        let text = MeetingSummarizer.transcriptText(
+            [TranscriptSegment(startTime: 0, endTime: 1, text: "Hej", speaker: "Speaker 1"),
+             TranscriptSegment(startTime: 1, endTime: 2, text: "Hallå", speaker: "Speaker 2")],
+            names: ["Speaker 1": "Anna"]
+        )
+        XCTAssertEqual(text, "[00:00] Anna: Hej\n[00:01] Speaker 2: Hallå")
+    }
+
     func testChunksSplitOnLineBoundaries() {
         XCTAssertEqual(MeetingSummarizer.chunks(of: "aaa\nbbb\nccc", limit: 7), ["aaa\nbbb", "ccc"])
         XCTAssertEqual(MeetingSummarizer.chunks(of: "aaaaaaaaaa", limit: 4), ["aaaaaaaaaa"], "one long line stays whole")

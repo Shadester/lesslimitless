@@ -52,11 +52,12 @@ public struct MeetingSummarizer {
     }
 
     /// One line per segment, "[mm:ss] Speaker 1: text", so the model can place decisions and owners.
-    public static func transcriptText(_ segments: [TranscriptSegment]) -> String {
+    /// `names` swaps a label for the name the user (or an earlier summary) gave it.
+    public static func transcriptText(_ segments: [TranscriptSegment], names: [String: String] = [:]) -> String {
         segments.map { segment in
             let seconds = Int(segment.startTime)
             let stamp = String(format: "[%02d:%02d]", seconds / 60, seconds % 60)
-            return segment.speaker.map { "\(stamp) \($0): \(segment.text)" } ?? "\(stamp) \(segment.text)"
+            return segment.speaker.map { "\(stamp) \(names[$0] ?? $0): \(segment.text)" } ?? "\(stamp) \(segment.text)"
         }.joined(separator: "\n")
     }
 

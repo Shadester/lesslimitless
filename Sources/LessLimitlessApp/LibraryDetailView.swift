@@ -18,6 +18,9 @@ struct LibraryDetailView: View {
     @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
     @State private var cutNotice: String?
+    /// The speaker label being renamed, and the name typed so far.
+    @State private var renamingSpeaker: String?
+    @State private var speakerNameDraft = ""
     @StateObject private var playback = LibraryPlaybackController()
 
     private var activity: Activity? { library.activity(for: draft.id) }
@@ -136,6 +139,19 @@ struct LibraryDetailView: View {
                     showEnglish = true
                 }
             }
+        }
+        .alert(
+            "Rename \(renamingSpeaker ?? "speaker")",
+            isPresented: Binding(get: { renamingSpeaker != nil }, set: { if !$0 { renamingSpeaker = nil } })
+        ) {
+            TextField("Name", text: $speakerNameDraft)
+            Button("Rename") {
+                guard let label = renamingSpeaker else { return }
+                Task { await library.renameSpeaker(of: draft.id, label: label, to: speakerNameDraft) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Applies to every line from this speaker. Leave it empty to go back to the label. Summarize Again uses the names.")
         }
         .sheet(isPresented: $showingSuggestions) {
             if let backend = settings.summaryBackend {
@@ -377,6 +393,12 @@ struct LibraryDetailView: View {
         .contentShape(Rectangle())
         .onTapGesture { playback.seek(to: segment.startTime) }
         .contextMenu {
+            if let label = segment.speaker {
+                Button("Rename \(draft.speakerName(label))…") {
+                    speakerNameDraft = draft.speakerNames[label] ?? ""
+                    renamingSpeaker = label
+                }
+            }
             if cutBlocker == nil {
                 Button("Start a New Conversation Here") { runCuts([ConversationCutRequest(time: segment.startTime, title: nil)]) }
                     .disabled(isWorking)
