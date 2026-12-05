@@ -40,6 +40,10 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var tags: [String]
     public var transcriptSegments: [TranscriptSegment]
     public var generatedArtifacts: [LibraryGeneratedArtifact]
+    public var actionItems: [ActionItem]
+    /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
+    /// "en"), whether auto-detected or forced. Nil until transcribed.
+    public var language: String?
 
     public init(
         id: UUID = UUID(),
@@ -54,7 +58,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         notes: String = "",
         tags: [String] = [],
         transcriptSegments: [TranscriptSegment] = [],
-        generatedArtifacts: [LibraryGeneratedArtifact] = []
+        generatedArtifacts: [LibraryGeneratedArtifact] = [],
+        actionItems: [ActionItem] = [],
+        language: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -69,6 +75,38 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.tags = tags
         self.transcriptSegments = transcriptSegments
         self.generatedArtifacts = generatedArtifacts
+        self.actionItems = actionItems
+        self.language = language
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
+        case processingState, notes, tags, transcriptSegments, generatedArtifacts, actionItems, language
+    }
+
+    /// `actionItems` postdates recordings already saved to disk, so it must be
+    /// decoded with `decodeIfPresent` — a plain `decode` would throw
+    /// `keyNotFound` on every existing library and, per `LocalLibraryStore`,
+    /// take the whole library down with it.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(UUID.self, forKey: .id),
+            title: try values.decode(String.self, forKey: .title),
+            source: try values.decode(RecordingSource.self, forKey: .source),
+            mediaRelativePath: try values.decodeIfPresent(String.self, forKey: .mediaRelativePath),
+            startedAt: try values.decode(Date.self, forKey: .startedAt),
+            endedAt: try values.decodeIfPresent(Date.self, forKey: .endedAt),
+            createdAt: try values.decode(Date.self, forKey: .createdAt),
+            updatedAt: try values.decode(Date.self, forKey: .updatedAt),
+            processingState: try values.decode(LibraryProcessingState.self, forKey: .processingState),
+            notes: try values.decode(String.self, forKey: .notes),
+            tags: try values.decode([String].self, forKey: .tags),
+            transcriptSegments: try values.decode([TranscriptSegment].self, forKey: .transcriptSegments),
+            generatedArtifacts: try values.decode([LibraryGeneratedArtifact].self, forKey: .generatedArtifacts),
+            actionItems: try values.decodeIfPresent([ActionItem].self, forKey: .actionItems) ?? [],
+            language: try values.decodeIfPresent(String.self, forKey: .language)
+        )
     }
 
     /// Span from first to last recorded page timestamp; an approximation of audio
@@ -88,6 +126,72 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         }
         guard !transcriptSegments.isEmpty else { return nil }
         return transcriptSegments.map(\.text).joined(separator: " ")
+    }
+
+    /// True when `title` is still one of the placeholders assigned at import
+    /// time (`LibraryController.syncPendant`/`captureTitle`) rather than
+    /// something the user typed. Auto-titling from a summary should only ever
+    /// replace a placeholder, never a rename.
+    public var hasGeneratedTitle: Bool {
+        title == "Pendant recording" || title == "Mac audio capture" || title.hasSuffix(" capture")
+    }
+
+    /// Fully transcribed but whisper found no speech — a pendant paging on a
+    /// noise blip, not a processing failure. Distinct from `.captured`/`.processing`,
+    /// which just haven't run yet.
+    public var isEmptyTranscript: Bool {
+        processingState == .ready && transcriptSegments.isEmpty
+    }
+}
+
+/// Drives the Library list's sort menu. A pure function over `LibraryRecording`
+/// so it belongs beside the model it sorts, not in the SwiftUI layer.
+public enum LibrarySortOrder: String, CaseIterable, Identifiable, Sendable {
+    case newest, oldest, longest, shortest, title
+
+    public var id: Self { self }
+    public var label: String {
+        switch self {
+        case .newest: "Newest first"
+        case .oldest: "Oldest first"
+        case .longest: "Longest first"
+        case .shortest: "Shortest first"
+        case .title: "Title (A–Z)"
+        }
+    }
+    public var symbol: String {
+        switch self {
+        case .newest, .oldest: "calendar"
+        case .longest, .shortest: "clock"
+        case .title: "textformat"
+        }
+    }
+
+    public func sort(_ recordings: [LibraryRecording]) -> [LibraryRecording] {
+        switch self {
+        case .newest: recordings.sorted { $0.startedAt > $1.startedAt }
+        case .oldest: recordings.sorted { $0.startedAt < $1.startedAt }
+        // `duration` is nil for recordings with no `endedAt` yet (still mid-sync).
+        // Unknown duration isn't zero duration, so it sorts to the end in both
+        // directions rather than coercing to 0 and jumping the "Shortest" queue.
+        case .longest:
+            recordings.sorted { lhs, rhs in
+                switch (lhs.duration, rhs.duration) {
+                case let (l?, r?): return l > r
+                case (nil, _): return false
+                case (_, nil): return true
+                }
+            }
+        case .shortest:
+            recordings.sorted { lhs, rhs in
+                switch (lhs.duration, rhs.duration) {
+                case let (l?, r?): return l < r
+                case (nil, _): return false
+                case (_, nil): return true
+                }
+            }
+        case .title: recordings.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
     }
 }
 

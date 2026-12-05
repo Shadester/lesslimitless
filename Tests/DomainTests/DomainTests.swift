@@ -21,6 +21,17 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(notLooped.collapsingHallucinatedRepeats(), notLooped)
     }
 
+    func testDroppingNonLatinGibberishKeepsSwedishAndEnglishDropsOtherScripts() {
+        let segments = [
+            TranscriptSegment(startTime: 0, endTime: 2, text: "වවවවවවවවවවව"),
+            TranscriptSegment(startTime: 2, endTime: 4, text: "Öppna dörren, tack."),
+            TranscriptSegment(startTime: 4, endTime: 6, text: "(door opens)"),
+            TranscriptSegment(startTime: 6, endTime: 8, text: "")
+        ]
+        let filtered = segments.droppingNonLatinGibberish()
+        XCTAssertEqual(filtered.map(\.text), ["Öppna dörren, tack.", "(door opens)", ""])
+    }
+
     func testRecordingDurationNeverBecomesNegative() {
         let start = Date(timeIntervalSince1970: 1_000)
         let recording = Recording(
@@ -108,5 +119,61 @@ final class DomainTests: XCTestCase {
         let decoded = try JSONDecoder().decode(Recording.self, from: data)
 
         XCTAssertEqual(decoded, original)
+    }
+
+    func testRecordingSummaryParsesCleanJSON() {
+        let raw = #"{"title":"Standup","summary":"Team synced on the release.","decisions":["Ship Tuesday"],"actionItems":[{"text":"File the ticket","owner":"Alice"},"Follow up with QA"]}"#
+        let summary = RecordingSummary.parse(raw)
+        XCTAssertEqual(summary.title, "Standup")
+        XCTAssertEqual(summary.summary, "Team synced on the release.")
+        XCTAssertEqual(summary.decisions, ["Ship Tuesday"])
+        XCTAssertEqual(summary.actionItems, [ParsedActionItem(text: "File the ticket", owner: "Alice"), ParsedActionItem(text: "Follow up with QA")])
+    }
+
+    func testRecordingSummaryParsesJSONWrappedInProseAndFence() {
+        let raw = "Sure, here you go:\n```json\n{\"summary\": \"Quick sync.\"}\n```"
+        let summary = RecordingSummary.parse(raw)
+        XCTAssertEqual(summary.summary, "Quick sync.")
+        XCTAssertNil(summary.title)
+        XCTAssertTrue(summary.decisions.isEmpty)
+        XCTAssertTrue(summary.actionItems.isEmpty)
+    }
+
+    func testRecordingSummaryFallsBackToRawProseWhenNotJSON() {
+        let raw = "Noted: Alice is targeting a Tuesday ship date. Anything else?"
+        let summary = RecordingSummary.parse(raw)
+        XCTAssertEqual(summary.summary, raw)
+        XCTAssertNil(summary.title)
+        XCTAssertTrue(summary.decisions.isEmpty)
+        XCTAssertTrue(summary.actionItems.isEmpty)
+    }
+
+    func testLibraryRecordingLanguageRoundTripsAndDefaultsToNil() throws {
+        let noLanguage = LibraryRecording(title: "Untranscribed", source: .imported)
+        XCTAssertNil(noLanguage.language)
+
+        let swedish = LibraryRecording(title: "Möte", source: .imported, language: "sv")
+        let data = try JSONEncoder().encode(swedish)
+        let decoded = try JSONDecoder().decode(LibraryRecording.self, from: data)
+        XCTAssertEqual(decoded.language, "sv")
+    }
+
+    func testLibrarySortOrderPlacesNilDurationLastInBothDirections() {
+        let base = Date(timeIntervalSince1970: 1_000)
+        let short = LibraryRecording(title: "Short", source: .imported, startedAt: base, endedAt: base.addingTimeInterval(5))
+        let long = LibraryRecording(title: "Long", source: .imported, startedAt: base, endedAt: base.addingTimeInterval(50))
+        let unknown = LibraryRecording(title: "Unknown", source: .imported, startedAt: base, endedAt: nil)
+        let recordings = [unknown, short, long]
+
+        XCTAssertEqual(LibrarySortOrder.shortest.sort(recordings).map(\.title), ["Short", "Long", "Unknown"])
+        XCTAssertEqual(LibrarySortOrder.longest.sort(recordings).map(\.title), ["Long", "Short", "Unknown"])
+    }
+
+    func testLibrarySortOrderTitleUsesLocalizedStandardOrdering() {
+        let base = Date(timeIntervalSince1970: 1_000)
+        let recordings = ["Item 10", "item 2", "Item 1"].map {
+            LibraryRecording(title: $0, source: .imported, startedAt: base)
+        }
+        XCTAssertEqual(LibrarySortOrder.title.sort(recordings).map(\.title), ["Item 1", "item 2", "Item 10"])
     }
 }

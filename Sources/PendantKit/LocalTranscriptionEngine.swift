@@ -89,7 +89,8 @@ public final class LocalTranscriptionEngine {
         }
         try? FileManager.default.removeItem(at: sidecarURL)
         let parsed = try Self.parseTimestampedJSON(sidecarData)
-        return LocalTranscriptionResult(text: parsed.text, segments: parsed.segments.collapsingHallucinatedRepeats(), language: parsed.language, provenance: provenance)
+        let segments = parsed.segments.collapsingHallucinatedRepeats().droppingNonLatinGibberish()
+        return LocalTranscriptionResult(text: parsed.text, segments: segments, language: parsed.language, provenance: provenance)
     }
 
     private func validate(_ job: LocalTranscriptionJob) throws {
@@ -115,12 +116,17 @@ public final class LocalTranscriptionEngine {
         let result = root["result"] as? [String: Any] ?? root
         let rawSegments = (result["segments"] as? [[String: Any]]) ?? (root["transcription"] as? [[String: Any]])
         guard let rawSegments else { throw LocalTranscriptionError.malformedTranscript }
-        let segments = try rawSegments.map { item -> TranscriptSegment in
-            guard let text = item["text"] as? String else { throw LocalTranscriptionError.malformedTranscript }
+        // whisper.cpp occasionally emits one malformed segment (missing text or
+        // timestamps) in an otherwise-valid transcript, e.g. on very short or
+        // near-silent clips. Drop just that segment rather than failing the
+        // whole transcription — confirmed on real pendant recordings that
+        // reproduce fine standalone but failed in-app with malformedTranscript.
+        let segments = rawSegments.compactMap { item -> TranscriptSegment? in
+            guard let text = item["text"] as? String else { return nil }
             let timestamps = item["timestamps"] as? [String: Any]
             guard let start = timestamp(item["start"] ?? item["t0"] ?? timestamps?["from"], centiseconds: item["t0"] != nil),
                   let end = timestamp(item["end"] ?? item["t1"] ?? timestamps?["to"], centiseconds: item["t1"] != nil), end >= start else {
-                throw LocalTranscriptionError.malformedTranscript
+                return nil
             }
             return TranscriptSegment(startTime: start, endTime: end, text: text)
         }

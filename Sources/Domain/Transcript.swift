@@ -76,6 +76,25 @@ extension Array where Element == TranscriptSegment {
     private static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?").union(.whitespacesAndNewlines)).lowercased()
     }
+
+    /// The multilingual whisper model occasionally hallucinates confident text in
+    /// the wrong script entirely (Sinhala, CJK, Georgian, ...) on noise/silence,
+    /// instead of correctly emitting nothing — a different failure mode than the
+    /// repeat-loop `collapsingHallucinatedRepeats` targets. This app only supports
+    /// Swedish and English, both Latin-script, so a segment with no Latin letters
+    /// at all is never real output.
+    public func droppingNonLatinGibberish() -> [TranscriptSegment] {
+        filter { segment in
+            segment.text.isEmpty || segment.text.unicodeScalars.contains { Self.latinLetters.contains($0) }
+        }
+    }
+
+    private static let latinLetters: CharacterSet = {
+        var set = CharacterSet(charactersIn: "a"..."z")
+        set.formUnion(CharacterSet(charactersIn: "A"..."Z"))
+        set.formUnion(CharacterSet(charactersIn: UnicodeScalar(0x00C0)!...UnicodeScalar(0x024F)!)) // Latin-1 Supplement + Latin Extended-A/B: å, ä, ö, é, etc.
+        return set
+    }()
 }
 
 public struct Transcript: Identifiable, Codable, Hashable, Sendable {

@@ -13,7 +13,7 @@ public enum OptionalLLMProviderError: Error, Equatable, Sendable {
     case malformedResponse
 }
 
-public protocol OptionalLLMTransport {
+public protocol OptionalLLMTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
@@ -35,7 +35,7 @@ public struct URLSessionOptionalLLMTransport: OptionalLLMTransport {
 
 /// Explicit opt-in OpenAI-compatible text provider. It never accepts audio,
 /// never configures a Limitless host, and permits HTTP only on loopback hosts.
-public struct OptionalLLMProvider {
+public struct OptionalLLMProvider: Sendable {
     public static let maximumTranscriptBytes = 2 * 1_024 * 1_024
     private let transport: any OptionalLLMTransport
 
@@ -45,18 +45,35 @@ public struct OptionalLLMProvider {
 
     public func generate(
         _ request: LLMGenerationRequest,
-        configuration: OptionalLLMConfiguration
+        configuration: OptionalLLMConfiguration,
+        jsonMode: Bool = false
     ) async throws -> LLMGenerationResult {
         let endpoint = try validate(configuration)
         guard request.transcript.lengthOfBytes(using: .utf8) <= Self.maximumTranscriptBytes else {
             throw OptionalLLMProviderError.transcriptTooLarge
         }
+        do {
+            return try await perform(request, endpoint: endpoint, configuration: configuration, jsonMode: jsonMode)
+        } catch OptionalLLMProviderError.httpFailure(let status) where jsonMode && [400, 404, 422].contains(status) {
+            // ponytail: response_format support varies across OpenAI-compatible
+            // servers; retry once without it rather than failing the summary.
+            return try await perform(request, endpoint: endpoint, configuration: configuration, jsonMode: false)
+        }
+    }
+
+    private func perform(
+        _ request: LLMGenerationRequest,
+        endpoint: URL,
+        configuration: OptionalLLMConfiguration,
+        jsonMode: Bool
+    ) async throws -> LLMGenerationResult {
         let body = ChatRequest(
             model: configuration.model,
             messages: [
                 Message(role: "system", content: request.instruction),
                 Message(role: "user", content: request.transcript)
-            ]
+            ],
+            responseFormat: jsonMode ? ChatRequest.ResponseFormat(type: "json_object") : nil
         )
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
@@ -107,6 +124,10 @@ public struct OptionalLLMProvider {
 private struct ChatRequest: Codable {
     let model: String
     let messages: [Message]
+    var responseFormat: ResponseFormat?
+
+    struct ResponseFormat: Codable { let type: String }
+    enum CodingKeys: String, CodingKey { case model, messages, responseFormat = "response_format" }
 }
 
 private struct Message: Codable {

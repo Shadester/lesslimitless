@@ -1,5 +1,28 @@
 import Foundation
 
+/// Drives the Settings "Spoken language" picker and the whisper `-l` flag.
+public enum TranscriptionLanguage: String, CaseIterable, Identifiable, Sendable, Codable {
+    case auto, swedish, english
+
+    public var id: Self { self }
+
+    public var whisperCode: String {
+        switch self {
+        case .auto: "auto"
+        case .swedish: "sv"
+        case .english: "en"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .auto: "Auto-detect"
+        case .swedish: "Svenska"
+        case .english: "English"
+        }
+    }
+}
+
 /// A local executable transcription request. `arguments` are passed directly to
 /// `Process`; no shell, command string, or network endpoint is involved.
 public struct LocalTranscriptionJob: Sendable, Equatable {
@@ -33,7 +56,11 @@ public struct LocalTranscriptionJob: Sendable, Equatable {
         audioURL: URL,
         vadModelURL: URL? = nil,
         additionalArguments: [String] = [],
-        timeout: TimeInterval = 300,
+        // Pendant recordings run up to ~20 minutes; whisper.cpp on the small/medium
+        // models processes well under real-time on Apple Silicon, but 300s cut off
+        // real in-progress transcriptions of longer recordings (confirmed: three
+        // ~11-18 minute recordings failed on exactly this during a bulk re-transcribe).
+        timeout: TimeInterval = 1800,
         maximumOutputBytes: Int = 1_048_576
     ) -> LocalTranscriptionJob {
         // -mc 0: don't carry previous segment's decoded text as context for the

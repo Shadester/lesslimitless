@@ -59,6 +59,27 @@ final class LocalLibraryStoreTests: XCTestCase {
         }
     }
 
+    /// `actionItems` and `language` postdate recordings already saved to disk.
+    /// This writes a v1 `library.json` with neither key at all — the shape
+    /// every pre-existing install has on disk — and asserts it still loads
+    /// instead of throwing `.corruptStore` and wiping the library out from
+    /// under the user.
+    func testLoadsLegacyLibraryWithoutActionItemsOrLanguageKey() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString
+        let json = """
+        {"version":1,"recordings":[{"id":"\(id)","title":"Legacy","source":{"imported":{}},"startedAt":0,"createdAt":0,"updatedAt":0,"processingState":"captured","notes":"","tags":[],"transcriptSegments":[],"generatedArtifacts":[]}]}
+        """
+        try Data(json.utf8).write(to: root.appendingPathComponent("library.json"))
+
+        let store = try LocalLibraryStore(rootURL: root)
+        let restored = await store.recording(id: UUID(uuidString: id)!)
+        XCTAssertEqual(restored?.title, "Legacy")
+        XCTAssertEqual(restored?.actionItems, [])
+        XCTAssertNil(restored?.language)
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("LocalLibraryStoreTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
