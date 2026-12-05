@@ -409,6 +409,16 @@ final class LibraryController: ObservableObject {
     /// processes. Safe to call repeatedly: `transcribe(_:job:)` moves a record out of
     /// `.captured` before this loop would revisit it, and a second concurrent call is
     /// blocked by `isProcessingQueue`.
+    /// Puts recordings whose transcription failed back in the queue, for when the cause was setup (whisper or the
+    /// model was missing) and has been fixed. Recordings that fail again are marked failed again, once per call.
+    func retryFailedTranscriptions() async {
+        guard let store else { return }
+        for recording in recordings where recording.processingState == .failed && recording.mediaRelativePath != nil {
+            _ = try? await store.update(id: recording.id) { $0.processingState = .captured }
+        }
+        await reload()
+    }
+
     func processPendingTranscriptions(job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue, !isCuttingConversations else { return }
         isProcessingQueue = true

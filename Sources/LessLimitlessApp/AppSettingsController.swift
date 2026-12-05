@@ -69,7 +69,10 @@ final class AppSettingsController: ObservableObject {
 
     init() {
         let savedExecutable = defaults.string(forKey: Keys.whisperExecutable)
-        whisperExecutablePath = (savedExecutable?.isEmpty == false ? savedExecutable : nil) ?? Self.bundledWhisperExecutablePath ?? ""
+        // A saved path to a copy of whisper that is gone (an app rebuilt without it, a moved file) is no use:
+        // use the one bundled in the app instead.
+        whisperExecutablePath = savedExecutable.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
+            ?? Self.bundledWhisperExecutablePath ?? savedExecutable ?? ""
         // The saved path can point at a model that no longer exists (e.g. the
         // model that used to be bundled in the app) — fall back to the best
         // downloaded one, or empty to trigger the first-run download prompt.
@@ -185,7 +188,7 @@ final class AppSettingsController: ObservableObject {
     }
 
     var transcriptionJobTemplate: LocalTranscriptionJob? {
-        guard !whisperExecutablePath.isEmpty, !whisperModelPath.isEmpty else { return nil }
+        guard whisperExecutableIsUsable, !whisperModelPath.isEmpty else { return nil }
         let executable = URL(fileURLWithPath: whisperExecutablePath)
         let model = URL(fileURLWithPath: whisperModelPath)
         // VAD deliberately not wired in: whisper.cpp's --vad reliably segfaults on
@@ -211,6 +214,16 @@ final class AppSettingsController: ObservableObject {
     )
 
     /// First run: the engine ships with the app but no model has been downloaded yet.
+    var whisperExecutableIsUsable: Bool { FileManager.default.isExecutableFile(atPath: whisperExecutablePath) }
+
+    /// Why transcription cannot run, when a model is chosen but whisper.cpp itself is missing. Nil otherwise.
+    var transcriptionSetupProblem: String? {
+        guard !whisperModelPath.isEmpty, !whisperExecutableIsUsable else { return nil }
+        return whisperExecutablePath.isEmpty
+            ? "Transcription needs whisper.cpp, and none is set."
+            : "Transcription can't start: whisper.cpp was not found at \(whisperExecutablePath)."
+    }
+
     var needsModel: Bool { !whisperExecutablePath.isEmpty && whisperModelPath.isEmpty }
 
     func isInstalled(_ model: WhisperModel) -> Bool { Self.modelStore.isInstalled(model) }

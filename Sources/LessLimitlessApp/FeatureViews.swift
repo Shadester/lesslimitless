@@ -71,12 +71,23 @@ struct LibraryView: View {
                 await library.reload()
                 await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
             }
-            .onChange(of: settings.whisperModelPath) { _, _ in
-                // A model just became available (first-run download): drain the queue.
-                Task { await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil) }
-            }
+            .onChange(of: settings.whisperModelPath) { _, _ in retryAfterSetupChange() }
+            .onChange(of: settings.whisperExecutablePath) { _, _ in retryAfterSetupChange() }
             .safeAreaInset(edge: .top) {
-                if settings.needsModel || settings.downloadingModel != nil {
+                if let problem = settings.transcriptionSetupProblem, settings.downloadingModel == nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(problem).font(.callout)
+                            Text("Recordings wait until it is fixed. Open Settings, then Advanced under Local transcription.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        SettingsLink { Text("Open Settings") }
+                    }
+                    .padding()
+                    .background(.bar)
+                } else if settings.needsModel || settings.downloadingModel != nil {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Choose a transcription model").font(.headline)
                         Text("Recordings wait in the queue until a model is downloaded. You can change it later in Settings (⌘,).")
@@ -137,6 +148,15 @@ struct LibraryView: View {
                     }
                 }
             }
+        }
+    }
+
+    /// A model or whisper.cpp just became available: retry what failed for lack of it, and drain the queue.
+    private func retryAfterSetupChange() {
+        guard settings.transcriptionJobTemplate != nil else { return }
+        Task {
+            await library.retryFailedTranscriptions()
+            await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
         }
     }
 
