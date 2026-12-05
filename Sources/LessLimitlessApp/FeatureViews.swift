@@ -673,7 +673,7 @@ private struct PendantHelp: View {
                     Blue: ready to pair. Purple: resetting. Solid red: recovery mode (hold the button until it goes out). Blinking red is an error: 3 blinks recording is restarting, 4 temperature out of range, 10 out of memory; slow pulsing red means a microphone failed to start.
                     """)
                 helpBlock("Start or stop listening", """
-                    The pendant's own light shows its state; this app does not show whether it is listening. The app only reads stored recordings and cannot start, pause or erase them.
+                    Long-press the pendant's button to turn listening off or on. The pendant's own light shows its state; this app does not show whether it is listening. The app only reads stored recordings and cannot start, pause or erase them.
                     """)
             }
             .padding(.top, 8)
