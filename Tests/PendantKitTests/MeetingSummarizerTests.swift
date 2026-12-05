@@ -10,6 +10,12 @@ final class MeetingSummarizerTests: XCTestCase {
         XCTAssertTrue(backend.capturedSystem?.contains("Swedish") ?? false)
     }
 
+    func testSystemPromptTellsModelToSayWhenTranscriptIsNotRealSpeech() {
+        let prompt = MeetingSummarizer.systemPrompt(language: nil)
+        XCTAssertTrue(prompt.contains("do not invent a topic"))
+        XCTAssertTrue(prompt.contains("leave \"decisions\" and \"actionItems\" empty"))
+    }
+
     func testSystemPromptFallsBackToTranscriptLanguageWhenUnknown() async throws {
         let backend = CapturingSummaryBackend()
         _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hello", language: nil)
