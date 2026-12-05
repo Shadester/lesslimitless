@@ -120,30 +120,53 @@ if (( ! SKIP_WHISPER )); then
   WHISPER_PREFIX="$(brew --prefix whisper.cpp)"
   GGML_PREFIX="$(brew --prefix ggml)"
   LIBOMP_PREFIX="$(brew --prefix libomp)"
+  RESOURCES="$CONTENTS/Resources"
 
-  cp "$WHISPER_PREFIX/bin/whisper-cli" "$CONTENTS/Resources/whisper-cli"
-  cp "$(readlink -f "$WHISPER_PREFIX/lib/libwhisper.1.dylib" 2>/dev/null || greadlink -f "$WHISPER_PREFIX/lib/libwhisper.1.dylib")" "$FRAMEWORKS/libwhisper.1.dylib"
-  cp "$(readlink -f "$GGML_PREFIX/lib/libggml.0.dylib" 2>/dev/null || greadlink -f "$GGML_PREFIX/lib/libggml.0.dylib")" "$FRAMEWORKS/libggml.0.dylib"
-  cp "$(readlink -f "$GGML_PREFIX/lib/libggml-base.0.dylib" 2>/dev/null || greadlink -f "$GGML_PREFIX/lib/libggml-base.0.dylib")" "$FRAMEWORKS/libggml-base.0.dylib"
-  cp "$(readlink -f "$LIBOMP_PREFIX/lib/libomp.dylib" 2>/dev/null || greadlink -f "$LIBOMP_PREFIX/lib/libomp.dylib")" "$FRAMEWORKS/libomp.dylib"
+  # Homebrew bumps these sonames (ggml 0.28 shipped libggml.0.dylib, 1.x ships
+  # libggml.1.dylib), so find them by pattern instead of hardcoding a version.
+  soname() { local match; match=("$1"/$2.[0-9].dylib); [[ -e "${match[0]}" ]] || { echo "error: no $2 dylib in $1" >&2; exit 1; }; echo "${match[0]}"; }
+  bundle_dylib() { cp "$(readlink -f "$1")" "$FRAMEWORKS/$(basename "$1")"; }
 
-  install_name_tool -change "@rpath/libwhisper.1.dylib" "@executable_path/../Frameworks/libwhisper.1.dylib" "$CONTENTS/Resources/whisper-cli"
-  install_name_tool -change "$GGML_PREFIX/lib/libggml.0.dylib" "@executable_path/../Frameworks/libggml.0.dylib" "$CONTENTS/Resources/whisper-cli"
-  install_name_tool -change "$GGML_PREFIX/lib/libggml-base.0.dylib" "@executable_path/../Frameworks/libggml-base.0.dylib" "$CONTENTS/Resources/whisper-cli"
+  cp "$WHISPER_PREFIX/bin/whisper-cli" "$RESOURCES/whisper-cli"
+  bundle_dylib "$(soname "$WHISPER_PREFIX/lib" libwhisper)"
+  bundle_dylib "$(soname "$GGML_PREFIX/lib" libggml)"
+  bundle_dylib "$(soname "$GGML_PREFIX/lib" libggml-base)"
+  bundle_dylib "$LIBOMP_PREFIX/lib/libomp.dylib"
 
-  install_name_tool -id "@loader_path/libwhisper.1.dylib" "$FRAMEWORKS/libwhisper.1.dylib"
-  install_name_tool -change "$GGML_PREFIX/lib/libggml.0.dylib" "@loader_path/libggml.0.dylib" "$FRAMEWORKS/libwhisper.1.dylib"
-  install_name_tool -change "$GGML_PREFIX/lib/libggml-base.0.dylib" "@loader_path/libggml-base.0.dylib" "$FRAMEWORKS/libwhisper.1.dylib"
+  # ggml loads its compute backends (CPU variants, Metal, BLAS) as plugins from
+  # the executable's directory; without them whisper-cli finds no backend
+  # unless Homebrew's ggml happens to be installed at its original path.
+  cp "$GGML_PREFIX"/libexec/*.so "$RESOURCES/"
 
-  install_name_tool -id "@loader_path/libggml.0.dylib" "$FRAMEWORKS/libggml.0.dylib"
-  install_name_tool -change "@rpath/libggml-base.0.dylib" "@loader_path/libggml-base.0.dylib" "$FRAMEWORKS/libggml.0.dylib"
+  # Point every bundled Mach-O at its siblings instead of Homebrew. $2 is the
+  # path prefix that reaches Frameworks/ from the file being rewritten.
+  rewire() {
+    local file="$1" prefix="$2" dep base
+    while IFS= read -r dep; do
+      base="$(basename "$dep")"
+      if [[ -e "$FRAMEWORKS/$base" && "$dep" != "$prefix"* ]]; then
+        install_name_tool -change "$dep" "$prefix/$base" "$file"
+      fi
+    done < <(otool -L "$file" | awk 'NR > 1 {print $1}')
+  }
 
-  install_name_tool -id "@loader_path/libggml-base.0.dylib" "$FRAMEWORKS/libggml-base.0.dylib"
-  install_name_tool -change "$LIBOMP_PREFIX/lib/libomp.dylib" "@loader_path/libomp.dylib" "$FRAMEWORKS/libggml-base.0.dylib"
+  WHISPER_DYLIBS=()
+  for lib in "$FRAMEWORKS"/libwhisper.*.dylib "$FRAMEWORKS"/libggml*.dylib "$FRAMEWORKS"/libomp.dylib; do
+    install_name_tool -id "@loader_path/$(basename "$lib")" "$lib"
+    WHISPER_DYLIBS+=("$lib")
+  done
+  for lib in "${WHISPER_DYLIBS[@]}"; do rewire "$lib" "@loader_path"; done
+  rewire "$RESOURCES/whisper-cli" "@executable_path/../Frameworks"
+  for backend in "$RESOURCES"/*.so; do rewire "$backend" "@loader_path/../Frameworks"; done
 
-  install_name_tool -id "@loader_path/libomp.dylib" "$FRAMEWORKS/libomp.dylib"
+  # Fail the build rather than ship a bundle that only works where Homebrew is installed.
+  for file in "$RESOURCES/whisper-cli" "$RESOURCES"/*.so "${WHISPER_DYLIBS[@]}"; do
+    if otool -L "$file" | awk 'NR > 1 {print $1}' | grep -E '^(/opt/homebrew|/usr/local|@@HOMEBREW|@rpath)'; then
+      echo "error: $file still references a non-bundled library (listed above)." >&2; exit 1
+    fi
+  done
 
-  SIGN_TARGETS+=("$FRAMEWORKS/libomp.dylib" "$FRAMEWORKS/libggml-base.0.dylib" "$FRAMEWORKS/libggml.0.dylib" "$FRAMEWORKS/libwhisper.1.dylib" "$CONTENTS/Resources/whisper-cli")
+  SIGN_TARGETS+=("${WHISPER_DYLIBS[@]}" "$RESOURCES"/*.so "$RESOURCES/whisper-cli")
 fi
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then

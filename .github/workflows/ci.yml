@@ -15,10 +15,10 @@ jobs:
         with:
           xcode-version: latest
       - name: Install native dependencies
-        run: brew install opus pkg-config
+        run: brew install opus pkg-config whisper.cpp ggml libomp
       - name: Resolve dependencies
         run: swift package resolve
       - name: Run tests
         run: swift test
       - name: Verify local app bundle
-        run: ./scripts/build-macos.sh --debug --skip-whisper
+        run: ./scripts/build-macos.sh --debug
