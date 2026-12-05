@@ -10,6 +10,7 @@ final class LibraryPlaybackController: ObservableObject {
     @Published private(set) var url: URL?
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var duration: TimeInterval?
+    @Published private(set) var rate: Float = 1
 
     private var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
@@ -57,7 +58,7 @@ final class LibraryPlaybackController: ObservableObject {
             player.pause()
             isPlaying = false
         } else {
-            player.play()
+            player.playImmediately(atRate: rate)
             isPlaying = true
         }
     }
@@ -65,6 +66,16 @@ final class LibraryPlaybackController: ObservableObject {
     func seek(to time: TimeInterval) {
         guard let player, isReady else { return }
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
+    }
+
+    func setRate(_ newRate: Float) {
+        rate = newRate
+        if isPlaying { player?.rate = newRate }
+    }
+
+    func skip(by seconds: TimeInterval) {
+        let limit = duration ?? .greatestFiniteMagnitude
+        seek(to: min(max(0, currentTime + seconds), limit))
     }
 
     func stop() {

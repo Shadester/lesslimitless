@@ -1,3 +1,4 @@
+import AppKit
 import Domain
 import SwiftUI
 
@@ -8,7 +9,6 @@ struct LibraryDetailView: View {
     @State private var draft: LibraryRecording
     /// The title, tags and notes as last stored; tells the user's edits apart from library updates.
     @State private var baseline: RecordingEdits
-    @State private var detailsExpanded = false
     @State private var confirmingDeleteAudio = false
     @State private var confirmingDelete = false
     @StateObject private var playback = LibraryPlaybackController()
@@ -23,14 +23,14 @@ struct LibraryDetailView: View {
     private var editable: RecordingEdits { RecordingEdits(draft) }
 
     private var needsTranscript: Bool { draft.mediaRelativePath != nil && draft.transcriptSegments.isEmpty }
-    private var needsSummary: Bool { !draft.transcriptSegments.isEmpty && latestSummary == nil }
+    private var needsSummary: Bool { !draft.transcriptSegments.isEmpty && draft.latestSummary == nil }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                DisclosureGroup("Details", isExpanded: $detailsExpanded) { detailsBody }
-                if let summary = latestSummary { summaryCard(summary) }
+                if let summary = draft.latestSummary { summaryCard(summary) }
+                notesCard
                 if !draft.actionItems.isEmpty { actionItemsCard }
                 transcriptBody
             }
@@ -51,7 +51,16 @@ struct LibraryDetailView: View {
                     Button("Summarize") { summarize() }
                         .disabled(settings.summaryBackend == nil || isWorking)
                 }
+                ShareLink(item: draft.markdown(), subject: Text(draft.title)) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .help("Share this recording as text")
                 Menu {
+                    Section("Copy") {
+                        Button("Copy as Markdown") { copyMarkdown() }
+                        Button("Show Audio in Finder") { showInFinder() }
+                            .disabled(draft.mediaRelativePath == nil)
+                    }
                     Section("Redo") {
                         Button("Transcribe Again") { transcribe() }
                             .disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
@@ -67,9 +76,10 @@ struct LibraryDetailView: View {
                     Label("Actions", systemImage: "ellipsis.circle")
                         .labelStyle(.titleAndIcon)
                 }
-                .help("Transcribe or summarize again, or delete this recording")
+                .help("Copy, transcribe or summarize again, or delete this recording")
             }
         }
+        .focusedSceneValue(\.recordingActions, menuActions)
         .confirmationDialog(
             "Delete the audio only? The audio is removed permanently. The transcript, summary, tasks and notes stay. This can't be undone.",
             isPresented: $confirmingDeleteAudio,
@@ -127,7 +137,9 @@ struct LibraryDetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(draft.title).font(.largeTitle).bold()
+            TextField("Title", text: $draft.title)
+                .font(.largeTitle.bold())
+                .textFieldStyle(.plain)
             Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
         }
     }
@@ -140,22 +152,23 @@ struct LibraryDetailView: View {
         return parts.joined(separator: " · ")
     }
 
-    private var detailsBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TextField("Title", text: $draft.title)
+    private var notesCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Notes").font(.headline)
             TextField("Tags (comma-separated)", text: Binding(
                 get: { draft.tags.joined(separator: ", ") },
                 set: { draft.tags = $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
             ))
-            LabeledContent("State", value: draft.processingState.rawValue.capitalized)
-            TextEditor(text: $draft.notes).frame(minHeight: 100)
+            .textFieldStyle(.roundedBorder)
+            TextEditor(text: $draft.notes)
+                .font(.body)
+                .frame(minHeight: 70)
+                .scrollContentBackground(.hidden)
+                .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
         }
-        .padding(.top, 8)
-        .textFieldStyle(.roundedBorder)
-    }
-
-    private var latestSummary: LibraryGeneratedArtifact? {
-        draft.generatedArtifacts.last(where: { $0.kind.hasPrefix("summary") })
+        .padding()
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func summaryCard(_ summary: LibraryGeneratedArtifact) -> some View {
@@ -169,24 +182,9 @@ struct LibraryDetailView: View {
     }
 
     private var actionItemsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("Action items").font(.headline)
-            ForEach(draft.actionItems) { item in
-                HStack(alignment: .top, spacing: 10) {
-                    Button {
-                        Task { await library.toggle(item) }
-                    } label: {
-                        Image(systemName: item.state == .completed ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(item.state == .completed ? Color.green : Color.secondary)
-                    }.buttonStyle(.plain)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.text).strikethrough(item.state == .completed)
-                        if let owner = item.owner {
-                            Text(owner).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+            ForEach(draft.actionItems) { TaskRow(task: $0, recording: nil) }
         }
         .padding()
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
@@ -237,6 +235,12 @@ struct LibraryDetailView: View {
                 Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
             }
             .disabled(!playback.isReady)
+            Button { playback.skip(by: -15) } label: { Image(systemName: "gobackward.15") }
+                .disabled(!playback.isReady)
+                .help("Back 15 seconds")
+            Button { playback.skip(by: 15) } label: { Image(systemName: "goforward.15") }
+                .disabled(!playback.isReady)
+                .help("Forward 15 seconds")
             if let duration = playback.duration, duration > 0 {
                 Slider(
                     value: Binding(
@@ -253,10 +257,46 @@ struct LibraryDetailView: View {
             if let error = playback.errorMessage {
                 Text(error).font(.caption).foregroundStyle(.secondary)
             }
+            Menu("\(playback.rate.formatted())×") {
+                ForEach([Float(0.75), 1, 1.25, 1.5, 2], id: \.self) { speed in
+                    Button { playback.setRate(speed) } label: {
+                        if playback.rate == speed { Label("\(speed.formatted())×", systemImage: "checkmark") } else { Text("\(speed.formatted())×") }
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Playback speed")
             Spacer()
         }
         .padding()
         .background(.bar)
+    }
+
+    private var menuActions: RecordingActions {
+        let canTranscribe = settings.transcriptionJobTemplate != nil && draft.mediaRelativePath != nil && !isWorking
+        let canSummarize = settings.summaryBackend != nil && !draft.transcriptSegments.isEmpty && !isWorking
+        return RecordingActions(
+            transcribe: canTranscribe ? { transcribe() } : nil,
+            summarize: canSummarize ? { summarize() } : nil,
+            togglePlayback: playback.isReady ? { playback.toggle() } : nil,
+            skipBack: playback.isReady ? { playback.skip(by: -15) } : nil,
+            skipForward: playback.isReady ? { playback.skip(by: 15) } : nil,
+            copyMarkdown: { copyMarkdown() },
+            showInFinder: draft.mediaRelativePath != nil ? { showInFinder() } : nil,
+            delete: { confirmingDelete = true }
+        )
+    }
+
+    private func copyMarkdown() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(draft.markdown(), forType: .string)
+    }
+
+    private func showInFinder() {
+        Task {
+            if let url = await library.mediaURL(for: draft) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
     }
 
     private func transcribe() {

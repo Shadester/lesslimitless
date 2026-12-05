@@ -270,4 +270,34 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(recording.transcript(to: 5).map(\.text), ["one"])
         XCTAssertEqual(recording.transcript().count, 3)
     }
+
+    func testMarkdownIncludesSummaryTasksAndTimestamps() {
+        let id = UUID()
+        let recording = LibraryRecording(
+            id: id, title: "Budget", source: .imported, tags: ["work"],
+            transcriptSegments: [TranscriptSegment(startTime: 65, endTime: 70, text: "Send it.")],
+            generatedArtifacts: [LibraryGeneratedArtifact(kind: "summary · ok", text: "Launch moved.")],
+            actionItems: [ActionItem(text: "Send budget", owner: "Marta", recordingID: id), ActionItem(text: "Done thing", state: .completed, recordingID: id)]
+        )
+        let text = recording.markdown()
+        XCTAssertTrue(text.hasPrefix("# Budget"))
+        XCTAssertTrue(text.contains("## Summary\n\nLaunch moved."))
+        XCTAssertTrue(text.contains("- [ ] Send budget (Marta)"))
+        XCTAssertTrue(text.contains("- [x] Done thing"))
+        XCTAssertTrue(text.contains("**1:05** Send it."))
+        XCTAssertFalse(text.contains("## Notes"))
+    }
+
+    func testDayGroupsSplitConsecutiveDays() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let now = Date(timeIntervalSince1970: 1_765_000_000) // 2025-12-06 06:26 UTC
+        func rec(_ offset: TimeInterval) -> LibraryRecording {
+            LibraryRecording(title: "r", source: .imported, startedAt: now.addingTimeInterval(offset))
+        }
+        let groups = LibraryDayGroup.groups([rec(-60), rec(-3_600), rec(-86_400), rec(-40 * 86_400)], now: now, calendar: calendar)
+        XCTAssertEqual(groups.map(\.title).prefix(2), ["Today", "Yesterday"])
+        XCTAssertEqual(groups.map { $0.recordings.count }, [2, 1, 1])
+        XCTAssertEqual(groups.count, 4 - 1)
+    }
 }

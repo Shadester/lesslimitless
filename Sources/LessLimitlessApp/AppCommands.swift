@@ -1,0 +1,51 @@
+import SwiftUI
+import PendantKit
+
+/// Menu bar commands. Every toolbar action is here too, with a shortcut where one is safe
+/// (no bare keys, so typing in notes or search is never hijacked).
+struct AppCommands: Commands {
+    @ObservedObject var navigation: AppNavigation
+    @ObservedObject var client: PendantClient
+    @ObservedObject var sync: PendantSyncCoordinator
+    @ObservedObject var library: LibraryController
+    @ObservedObject var settings: AppSettingsController
+    @FocusedValue(\.recordingActions) private var recording
+
+    var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            Divider()
+            Button("Library") { navigation.destination = .library }.keyboardShortcut("1")
+            Button("Pendant") { navigation.destination = .pendant }.keyboardShortcut("2")
+            Button("Tasks") { navigation.destination = .tasks }.keyboardShortcut("3")
+            if settings.showMacRecording {
+                Button("Record") { navigation.destination = .record }.keyboardShortcut("4")
+            }
+        }
+        CommandMenu("Pendant") {
+            Button("Sync Now") {
+                Task { await sync.sync(client: client, library: library, settings: settings) }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(client.state != .ready || sync.isSyncing)
+            Button("Scan for Pendant") { client.scan() }
+                .disabled(client.state == .disabled || client.state == .ready || client.state == .connecting || client.state == .discoveringServices)
+        }
+        CommandMenu("Recording") {
+            Button("Transcribe Again") { recording?.transcribe?() }.disabled(recording?.transcribe == nil)
+            Button("Summarize Again") { recording?.summarize?() }.disabled(recording?.summarize == nil)
+            Divider()
+            Button("Play / Pause") { recording?.togglePlayback?() }
+                .keyboardShortcut("p").disabled(recording?.togglePlayback == nil)
+            Button("Back 15 Seconds") { recording?.skipBack?() }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(recording?.skipBack == nil)
+            Button("Forward 15 Seconds") { recording?.skipForward?() }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(recording?.skipForward == nil)
+            Divider()
+            Button("Copy as Markdown") { recording?.copyMarkdown?() }
+                .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(recording?.copyMarkdown == nil)
+            Button("Show Audio in Finder") { recording?.showInFinder?() }.disabled(recording?.showInFinder == nil)
+            Divider()
+            Button("Delete Recording…") { recording?.delete?() }.disabled(recording?.delete == nil)
+        }
+    }
+}

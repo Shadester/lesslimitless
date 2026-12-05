@@ -1,3 +1,4 @@
+import AppKit
 import PendantKit
 import Domain
 import Foundation
@@ -9,8 +10,8 @@ struct LibraryView: View {
     @State private var query = ""
     @State private var sortOrder: LibrarySortOrder = .newest
     @State private var hideEmpty = false
-    @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
+    @State private var openedID: UUID?
     @State private var showingDeleteSelectionConfirmation = false
 
     private var recordings: [LibraryRecording] {
@@ -21,21 +22,33 @@ struct LibraryView: View {
         return sortOrder.sort(filtered)
     }
 
+    /// Day headers only make sense when the list is in date order.
+    private var sections: [LibraryDayGroup] {
+        sortOrder == .newest || sortOrder == .oldest
+            ? LibraryDayGroup.groups(recordings)
+            : [LibraryDayGroup(title: "Recordings", recordings: recordings)]
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                Section("Local recordings") {
-                    ForEach(recordings) { recording in
-                        if isSelecting {
-                            SelectableRecordingRow(recording: recording, isSelected: selectedIDs.contains(recording.id))
-                                .contentShape(Rectangle())
-                                .onTapGesture { toggleSelection(recording.id) }
-                        } else {
-                            NavigationLink { LibraryDetailView(recording: recording) } label: {
-                                LibraryRecordingRow(recording: recording)
-                            }
+            List(selection: $selectedIDs) {
+                ForEach(sections) { group in
+                    Section(group.title) {
+                        ForEach(group.recordings) { recording in
+                            LibraryRecordingRow(recording: recording).tag(recording.id)
                         }
                     }
+                }
+            }
+            .contextMenu(forSelectionType: UUID.self) { ids in
+                rowMenu(for: ids)
+            } primaryAction: { ids in
+                if ids.count == 1 { openedID = ids.first }
+            }
+            .onDeleteCommand { if !selectedIDs.isEmpty { showingDeleteSelectionConfirmation = true } }
+            .navigationDestination(item: $openedID) { id in
+                if let recording = library.recordings.first(where: { $0.id == id }) {
+                    LibraryDetailView(recording: recording)
                 }
             }
             .overlay {
@@ -65,7 +78,7 @@ struct LibraryView: View {
                 if settings.needsModel || settings.downloadingModel != nil {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Choose a transcription model").font(.headline)
-                        Text("Recordings wait in the queue until a model is downloaded. You can change it later in Settings.")
+                        Text("Recordings wait in the queue until a model is downloaded. You can change it later in Settings (⌘,).")
                             .font(.caption).foregroundStyle(.secondary)
                         WhisperModelPicker()
                     }
@@ -92,25 +105,17 @@ struct LibraryView: View {
                         }
                         Divider()
                         Toggle("Hide Recordings Without Speech", isOn: $hideEmpty)
+                        Button("Select Recordings Without Speech") {
+                            selectedIDs = Set(recordings.filter(\.isEmptyTranscript).map(\.id))
+                        }
                     } label: {
                         Label("View", systemImage: "line.3.horizontal.decrease.circle")
                     }
-                    .help("Sort the list or hide recordings where no speech was found")
+                    .help("Sort the list, or hide or select recordings where no speech was found")
                 }
-                ToolbarItem {
-                    Button(isSelecting ? "Done" : "Select") {
-                        isSelecting.toggle()
-                        selectedIDs.removeAll()
-                    }
-                }
-                if isSelecting {
+                if !selectedIDs.isEmpty {
                     ToolbarItem {
-                        Button("Select Empty") { selectedIDs = Set(recordings.filter(\.isEmptyTranscript).map(\.id)) }
-                    }
-                    if !selectedIDs.isEmpty {
-                        ToolbarItem {
-                            Button("Delete \(selectedIDs.count) Selected", systemImage: "trash") { showingDeleteSelectionConfirmation = true }
-                        }
+                        Button("Delete \(selectedIDs.count) Selected", systemImage: "trash") { showingDeleteSelectionConfirmation = true }
                     }
                 }
             }
@@ -123,30 +128,40 @@ struct LibraryView: View {
                     Task {
                         await library.deleteRecordings(ids: selectedIDs, encounterGapMilliseconds: settings.encounterGapMilliseconds)
                         selectedIDs.removeAll()
-                        isSelecting = false
                     }
                 }
             }
         }
     }
 
-    private func toggleSelection(_ id: UUID) {
-        if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
-    }
-}
-
-/// Row shown while `LibraryView` is in Select mode. Kept as its own view (not
-/// inlined) so the checkbox's two ternaries don't blow up the enclosing
-/// closure's type-checking time.
-private struct SelectableRecordingRow: View {
-    let recording: LibraryRecording
-    let isSelected: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-            LibraryRecordingRow(recording: recording)
+    /// Right-click menu for the clicked row, or for the whole selection when it is part of it.
+    @ViewBuilder
+    private func rowMenu(for ids: Set<UUID>) -> some View {
+        let picked = library.recordings.filter { ids.contains($0.id) }
+        if let only = picked.first, picked.count == 1 {
+            Button("Open") { openedID = only.id }
+            Divider()
+        }
+        if !picked.isEmpty {
+            Button("Transcribe Again") {
+                guard let job = settings.transcriptionJobTemplate else { return }
+                Task { for recording in picked where recording.mediaRelativePath != nil { await library.transcribe(recording, job: job) } }
+            }
+            .disabled(settings.transcriptionJobTemplate == nil || picked.allSatisfy { $0.mediaRelativePath == nil })
+            Button("Summarize Again") {
+                guard let backend = settings.summaryBackend else { return }
+                Task { for recording in picked where !recording.transcriptSegments.isEmpty { await library.generateSummary(recording, backend: backend) } }
+            }
+            .disabled(settings.summaryBackend == nil || picked.allSatisfy { $0.transcriptSegments.isEmpty })
+            Button("Copy as Markdown") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(picked.map { $0.markdown() }.joined(separator: "\n---\n\n"), forType: .string)
+            }
+            Divider()
+            Button("Delete…", role: .destructive) {
+                selectedIDs = ids
+                showingDeleteSelectionConfirmation = true
+            }
         }
     }
 }
@@ -361,15 +376,11 @@ private struct LevelRow: View {
     }
 }
 
-private enum SyncPhase { case reading, importing }
-
 struct PendantView: View {
     @EnvironmentObject private var client: PendantClient
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var settings: AppSettingsController
-    @State private var isSyncingToLibrary = false
-    @State private var syncPhase: SyncPhase?
-    @State private var syncStatusText: String?
+    @EnvironmentObject private var sync: PendantSyncCoordinator
 
     var body: some View {
         ScrollView {
@@ -438,22 +449,17 @@ struct PendantView: View {
                         Button("Enable Bluetooth") { client.enable() }.buttonStyle(.borderedProminent)
                     } else if client.state == .ready {
                         Button("Sync") {
-                            Task {
-                                isSyncingToLibrary = true
-                                syncStatusText = nil
-                                syncPhase = .reading
-                                await client.readStoredPagesUntilIdle()
-                                if settings.freePendantStorageAfterSync { client.freeSyncedPages() }
-                                await importToLibrary(includePageCounts: true)
-                            }
+                            Task { await sync.sync(client: client, library: library, settings: settings) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(isSyncingToLibrary)
+                        .disabled(sync.isSyncing)
                         Button("Disconnect") { client.disconnect() }
                         Menu("Advanced") {
                             Button("Read Stored Pages Only") { client.requestStoredPages() }
-                            Button("Import to Library Only") { Task { isSyncingToLibrary = true; await importToLibrary() } }
-                                .disabled(isSyncingToLibrary)
+                            Button("Import to Library Only") {
+                                Task { await sync.importOnly(client: client, library: library, settings: settings) }
+                            }
+                            .disabled(sync.isSyncing)
                             Button("Refresh Status") { client.requestDeviceStatus() }
                         }
                         .fixedSize()
@@ -464,7 +470,7 @@ struct PendantView: View {
                     }
                 }
 
-                if let syncPhase {
+                if let syncPhase = sync.phase {
                     VStack(spacing: 6) {
                         switch syncPhase {
                         case .reading:
@@ -483,7 +489,7 @@ struct PendantView: View {
                         }
                     }
                     .font(.caption).foregroundStyle(.secondary)
-                } else if let syncStatusText {
+                } else if let syncStatusText = sync.statusText {
                     Text(syncStatusText).font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -506,22 +512,6 @@ struct PendantView: View {
         case .connecting, .discoveringServices: "Connecting"
         default: "No pendant connected"
         }
-    }
-
-    /// Decodes the vault's pages into Library recordings, then queues transcription.
-    private func importToLibrary(includePageCounts: Bool = false) async {
-        syncPhase = .importing
-        let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant", encounterGapMilliseconds: settings.encounterGapMilliseconds)
-        if let error = library.errorMessage {
-            syncStatusText = error
-        } else {
-            let result = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
-            let pages = includePageCounts && client.syncPagesReceived > 0 ? " Read \(client.syncPagesReceived) pages (\(client.syncPagesNew) new)." : ""
-            syncStatusText = result + pages
-        }
-        syncPhase = nil
-        isSyncingToLibrary = false
-        await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
     }
 
     private var stateLabel: String {
@@ -602,7 +592,7 @@ struct TasksView: View {
 }
 
 /// One action item: tick it, double-click to edit, jump to its recording, or delete it.
-private struct TaskRow: View {
+struct TaskRow: View {
     @EnvironmentObject private var library: LibraryController
     let task: ActionItem
     let recording: LibraryRecording?
@@ -699,6 +689,7 @@ struct SettingsView: View {
                     Text("5 minutes").tag(5.0)
                     Text("10 minutes").tag(10.0)
                 }
+                Toggle("Sync automatically while connected", isOn: $settings.autoSyncPendant)
                 Toggle("Free pendant storage after syncing", isOn: $settings.freePendantStorageAfterSync)
                 Text("Deletes pages from the pendant once they're safely stored here. Can't be undone.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -728,6 +719,7 @@ struct SettingsView: View {
             }
             Section("Storage") {
                 LabeledContent("Library", value: "Application Support/LessLimitless")
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.libraryFolder]) }
             }
             Section("Mac audio") {
                 Toggle("Show Mac audio recording", isOn: $settings.showMacRecording)

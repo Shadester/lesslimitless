@@ -54,6 +54,9 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Where the library lives on disk, for "Show in Finder".
+    var libraryFolder: URL { rootURL }
+
     func reload() async {
         guard let store else { return }
         recordings = await store.recordings()

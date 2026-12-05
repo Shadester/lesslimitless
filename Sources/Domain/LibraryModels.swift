@@ -127,10 +127,15 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         return max(0, endedAt.timeIntervalSince(startedAt))
     }
 
+    /// The most recent generated summary, if any.
+    public var latestSummary: LibraryGeneratedArtifact? {
+        generatedArtifacts.last(where: { $0.kind.hasPrefix("summary") })
+    }
+
     /// Summary text when one has been generated, else the opening of the transcript.
     /// Used by list rows to lead with what was said rather than recording metadata.
     public var semanticPreview: String? {
-        if let summary = generatedArtifacts.last(where: { $0.kind.hasPrefix("summary") }) {
+        if let summary = latestSummary {
             return summary.text
         }
         guard !transcriptSegments.isEmpty else { return nil }

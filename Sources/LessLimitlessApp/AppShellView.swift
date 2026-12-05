@@ -1,9 +1,13 @@
 import Domain
+import PendantKit
 import SwiftUI
 
 struct AppShellView: View {
     @EnvironmentObject private var settings: AppSettingsController
-    @State private var selection: Destination? = .library
+    @EnvironmentObject private var navigation: AppNavigation
+    @EnvironmentObject private var client: PendantClient
+    @EnvironmentObject private var library: LibraryController
+    @EnvironmentObject private var sync: PendantSyncCoordinator
 
     private var visibleDestinations: [Destination] {
         Destination.allCases.filter { $0 != .record || settings.showMacRecording }
@@ -11,7 +15,10 @@ struct AppShellView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(visibleDestinations, selection: $selection) { destination in
+            List(visibleDestinations, selection: Binding(
+                get: { Optional(navigation.destination) },
+                set: { if let destination = $0 { navigation.destination = destination } }
+            )) { destination in
                 Label(destination.title, systemImage: destination.symbol)
                     .tag(destination)
             }
@@ -23,11 +30,14 @@ struct AppShellView: View {
                     .padding()
             }
         } detail: {
-            let current = selection ?? .library
-            destinationView(current)
-                .id(current)
+            destinationView(navigation.destination)
+                .id(navigation.destination)
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: settings.showMacRecording) { _, shown in
+            if !shown, navigation.destination == .record { navigation.destination = .library }
+        }
+        .task(id: client.state) { await autoSync() }
     }
 
     @ViewBuilder
@@ -37,17 +47,28 @@ struct AppShellView: View {
         case .record: RecordView()
         case .pendant: PendantView()
         case .tasks: TasksView()
-        case .settings: SettingsView()
+        }
+    }
+
+    /// While the pendant is connected: sync right away, then every ten minutes. Each pass
+    /// is skipped if the setting is off; leaving the connected state cancels this task.
+    private func autoSync() async {
+        guard client.state == .ready else { return }
+        try? await Task.sleep(for: .seconds(3))
+        while !Task.isCancelled {
+            if settings.autoSyncPendant {
+                await sync.sync(client: client, library: library, settings: settings, automatic: true)
+            }
+            try? await Task.sleep(for: .seconds(600))
         }
     }
 }
 
 enum Destination: String, CaseIterable, Identifiable {
     case library
-    case record
     case pendant
     case tasks
-    case settings
+    case record
 
     var id: Self { self }
     var title: String { rawValue.capitalized }
@@ -58,7 +79,6 @@ enum Destination: String, CaseIterable, Identifiable {
         case .record: "record.circle"
         case .pendant: "wave.3.right.circle"
         case .tasks: "checklist"
-        case .settings: "gearshape"
         }
     }
 }
