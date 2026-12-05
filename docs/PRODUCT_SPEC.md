@@ -1,7 +1,7 @@
 # Less Limitless for macOS — Product & Architecture Specification
 
-**Status:** Active implementation — portable core tested; macOS runtime validation pending
-**Target:** macOS 14+  
+**Status:** Active implementation — core features working on macOS; export, filters, onboarding and release hardening pending
+**Target:** macOS 26+  
 **Principle:** The app never calls Limitless APIs or web endpoints. Pendant access is direct over Bluetooth Low Energy.
 
 ## 1. Product vision
@@ -20,22 +20,34 @@ The app must remain useful with no account, no subscription, and no network conn
 6. **Progressive capability:** BLE sync and playback work without transcription; transcription works without an LLM.
 7. **Explicit consent:** Recording controls and indicators must make capture obvious. The app should remind users to follow local consent laws.
 
-## Current implementation checkpoint (2026-09-14)
+## Current implementation checkpoint (2026-12-05)
 
-### Implemented and tested on Linux
+### Implemented
 
-- Bounded BLE protobuf framing, fragment reassembly, safe non-destructive pendant commands, raw page vault, hash verification, recovery, and session archive pipeline.
-- libopus packet-aligned decode, WAV export, raw packet-stream archive, malformed-input limits, and 67 portable tests.
-- Durable JSON recording library with searchable title, notes, tags, transcript segments, and generated artifacts.
-- Local whisper.cpp-compatible `Process` runner with timeout/cancellation, timestamped JSON parsing, and provenance.
-- Optional OpenAI-compatible text provider with loopback/HTTPS policy, disabled redirects, and blocked Limitless hosts.
-- macOS source for ScreenCaptureKit/AVAudioEngine capture, segment manifests, M4A finalization, playback, Keychain settings, Library/Record/Detail views, and Developer ID/notarization tooling.
+- **Pendant:** bounded BLE protobuf framing, fragment reassembly, raw page vault, hash verification, durable page ledger, session assembly, libopus decode, WAV export. Synced pendant recordings register in the library automatically, and a growing encounter updates in place. Encounters match by any page.
+- **Pendant UX:** one Sync button with raw steps under Advanced, live sync progress, the pendant's own storage and listening state, collapsible help, and a setting for how much silence starts a new recording.
+- **Pendant erase:** optional "free pendant storage after a sync" setting, using a stored-page ACK tracker. This replaces the earlier "never erase automatically" rule. Deleting a pendant recording is permanent, and the deletion registry stops pages the pendant re-sends from being decoded again.
+- **Mac capture:** ScreenCaptureKit app/system audio, optional AVAudioEngine microphone, segmented CAF, M4A finalization, playback. The Record tab is hidden unless Mac recording is enabled in Settings.
+- **Transcription:** whisper.cpp runner with timeout/cancellation. Models download on demand with checksums (no bundled model; `large-v3-turbo` replaced `medium`). Hallucination loops are collapsed, and optional VAD is available but unbundled. Apple Speech was tried and reverted. Pendant syncs transcribe and summarize automatically.
+- **Summaries:** OpenAI-compatible HTTP provider, plus Claude and Codex CLI backends. The sidebar privacy label follows the provider. Action items are extracted into a Tasks tab (open/completed, edit, delete, clear completed, link to recording).
+- **Library:** JSON store, notes, tags, token search, sort, hide-empty-transcripts, multi-select.
+- **Release:** Developer ID signing, DMG, CI, app icon, version shown in Settings. The minimum OS is **macOS 26** (spec originally said 14).
 
-### Still requires macOS execution
+### Not implemented
 
-- Compile/type-check against Apple frameworks; exercise TCC permissions, BLE hardware, pendant transfer, capture, AVFoundation export/playback, and Keychain behavior.
-- Run Developer ID signing, notarization, stapling, and DMG release using real credentials.
-- Finish product hardening: sandbox/privacy report, capture-track mixing, background job UX, model installer, retention/export UI, and hardware compatibility matrix.
+- Menu-bar companion, first-run flow.
+- Export (Markdown, JSON, SRT, VTT, audio). Not found in the UI or code.
+- Library filters by date, source, transcription state, tag, or people. Only sort and hide-empty exist.
+- SQLite/FTS5. Persistence is still atomic JSON.
+- Persistent job queue, long-audio chunking with overlap.
+- Mic + system audio mixing. The tracks are recorded separately.
+- App Sandbox entitlements, privacy report, external-processing audit history.
+- Retention policies, updater, license decision, accessibility pass.
+
+### Still requires validation
+
+- Hardware: BLE pairing and transfer, TCC permissions, long recordings, device changes.
+- Notarization with real credentials, and the hardware compatibility matrix.
 
 ## 3. MVP scope
 
@@ -47,8 +59,7 @@ The app must remain useful with no account, no subscription, and no network conn
 - Decode pendant Opus audio locally and save a standard playable file.
 - Persist a transactional sync ledger so interrupted transfers resume safely.
 - Group nearby recording sessions into encounters.
-- Allow manual erase only after a clear confirmation and local-copy verification.
-- Do not automatically erase all storage.
+- Free pendant storage only after a verified local copy exists, through an opt-in setting. Never erase all storage unconditionally.
 
 ### 3.2 Mac meeting capture
 
@@ -127,7 +138,7 @@ The menu-bar item should show recording/connection state and provide fast record
 
 ### 6.1 Technology choices
 
-- Swift 5.9+ and SwiftUI on macOS 14+.
+- Swift 5.9+ and SwiftUI on macOS 26+.
 - AppKit only for menu-bar/window integration where SwiftUI is insufficient.
 - CoreBluetooth for pendant communication.
 - ScreenCaptureKit for per-app/system audio.
@@ -259,7 +270,7 @@ The implementation must:
 11. Only then make pages eligible for acknowledgement/deletion.
 12. Keep an audit trail of every acknowledgement and cleanup action.
 
-If firmware does not provide a proven per-page ACK/delete behavior, retain pages on-device and expose only explicit whole-storage cleanup after verified sync. Never infer destructive semantics from an undocumented message.
+The pendant's delete command means "everything up to and including this page index". After a sync, the app may send it only when the opt-in "free pendant storage after a sync" setting is on. It sends it only up to the last page of an unbroken, ascending run of durably stored pages (`StoredPageAckTracker`). A failed or out-of-order page stops or cancels the ACK. With the setting off, pages stay on the device. Never infer destructive semantics from any other undocumented message.
 
 ### 7.5 Audio details
 
@@ -413,22 +424,23 @@ Speaker diarization is not an MVP promise. Keep optional speaker labels in the s
 ### Phase 1 — Safe pendant library — **implemented core; macOS validation pending**
 
 - Durable page ledger, hash verification, session assembly, packet-stream archive, Opus/WAV export, and Library UI/detail workflows are implemented.
-- Remaining: register pendant exports automatically in the app library and verify on actual device data.
+- Pendant exports now register in the library automatically, with opt-in post-sync storage freeing.
+- Remaining: verify on actual device data.
 
 ### Phase 2 — Mac capture — **implemented source; macOS validation pending**
 
 - Screen/system/app capture, optional microphone track, segmented CAF recovery, M4A finalization, library registration, and playback controls are implemented.
-- Remaining: real permission, device-change, long-recording, and audio-quality validation; microphone/screen mixing is not yet implemented.
+- Record tab is optional (Settings). Remaining: real permission, device-change, long-recording, and audio-quality validation; microphone/screen mixing is not yet implemented.
 
 ### Phase 3 — Local transcription and search — **implemented core; UX hardening pending**
 
 - Local whisper.cpp-compatible runner, timeout/cancellation, timestamp parsing, durable transcript storage, detail action, and local token search are implemented.
-- Remaining: model download/install UX, persistent job queue, long-audio chunking, and macOS runtime tests.
+- Model download on demand and automatic pendant transcription are done. Remaining: persistent job queue, long-audio chunking, and macOS runtime tests.
 
 ### Phase 4 — Optional intelligence — **implemented core; release validation pending**
 
 - Explicit OpenAI-compatible text provider, endpoint policy, redirect blocking, Keychain key storage, Settings UI, and persisted summary artifacts are implemented.
-- Remaining: live provider validation, action-item schema/UI, provenance display, and consent/audit report.
+- Claude/Codex CLI backends, action-item schema and Tasks UI are done. Remaining: live provider validation, provenance display, and consent/audit report.
 
 ### Phase 5 — Release hardening — **tooling implemented; credentials/hardware pending**
 

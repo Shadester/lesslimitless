@@ -4,12 +4,12 @@ A private, local-first macOS app for the Limitless Pendant and Mac audio capture
 
 Less Limitless connects to the pendant directly over Bluetooth Low Energy, stores recordings on your Mac, and is designed to work without a Limitless account or any Limitless API endpoint.
 
-> **Project status:** active foundation. The portable core is tested on Linux; Bluetooth, ScreenCaptureKit, microphone permissions, and SwiftUI must still be validated on a Mac.
+> **Project status:** active development. The app runs on macOS 26+ with pendant sync, optional Mac capture, local transcription, summaries and tasks. The portable core is tested on Linux. Export, library filters, onboarding and a notarized release are still to come. See `docs/PRODUCT_SPEC.md`.
 
 ## Highlights
 
-- **Direct pendant BLE access** — discovery, pairing trigger, battery reading, status/info requests, and non-destructive stored-page download.
-- **Safe local sync** — raw flash pages are hash-verified, stored atomically, and never acknowledged or erased automatically.
+- **Direct pendant BLE access** — discovery, pairing trigger, battery reading, status/info requests, and stored-page download.
+- **Safe local sync** — raw flash pages are hash-verified, stored atomically, and the pendant is never told to delete anything until they are safely stored. Freeing pendant storage after a sync is an opt-in setting and is off by default.
 - **Pendant audio pipeline** — bounded protobuf parsing, session grouping, Opus packet provenance, libopus decode, and WAV export.
 - **Mac capture** — ScreenCaptureKit system or per-app audio plus optional microphone input, written as recoverable CAF segments with a manifest.
 - **Local library and search** — durable recording metadata, notes, tags, transcript segments, generated artifacts, and diacritic-insensitive full-text search.
@@ -20,7 +20,7 @@ Less Limitless connects to the pendant directly over Bluetooth Low Energy, store
 
 - No Limitless API, account, ingestion, or cloud dependency.
 - No telemetry, analytics, or remote logging.
-- Pendant erase, ACK, reset, Wi-Fi, backend, and key-injection commands are not exposed.
+- Only one destructive pendant command is used: freeing pages already stored locally, and only if you turn on "free pendant storage after a sync". Reset, Wi-Fi, backend, and key-injection commands are not exposed.
 - Raw pendant data is preserved before parsing or decoding.
 - Local LLMs can run over loopback. External providers are opt-in and receive transcript text only.
 - Provider credentials are stored only in macOS Keychain; local settings persist endpoint/model paths but not the secret.
@@ -134,7 +134,6 @@ Key modules:
 
 - Mac capture segments are finalized into a single local M4A asset and registered in the library; microphone and screen tracks are still not mixed into one combined track.
 - Playback controls exist for finalized local assets; waveform/detail enhancements and a unified pendant/Mac playback experience remain to be validated on macOS hardware.
-- Playback waveform/detail enhancements and a unified pendant/Mac playback experience remain to be validated on macOS hardware.
 - Pendant session export and Mac capture are not yet unified into a playback/detail screen.
 - macOS hardware validation, Developer ID credentials, notarization execution, updater, and a production release DMG still need to be performed on a Mac.
 - Raw Opus bytes without explicit packet boundaries are deliberately not decoded; guessing packet boundaries can silently corrupt audio.
