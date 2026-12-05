@@ -657,8 +657,8 @@ struct WhisperModelPicker: View {
     }
 }
 
-/// Pendant hardware tips. From Limitless's help pages and community guides, not
-/// tested on every firmware: the app is read-only and cannot control the pendant.
+/// Pendant hardware tips. From Limitless's help pages (since offline) and community
+/// guides, not tested on every firmware: the app is read-only and cannot control the pendant.
 private struct PendantHelp: View {
     var body: some View {
         DisclosureGroup("Pendant help") {
@@ -673,13 +673,8 @@ private struct PendantHelp: View {
                     Blue: ready to pair. Purple: resetting. Solid red: recovery mode (hold the button until it goes out). Blinking red is an error: 3 blinks recording is restarting, 4 temperature out of range, 10 out of memory; slow pulsing red means a microphone failed to start.
                     """)
                 helpBlock("Start or stop listening", """
-                    This app only reads the pendant's stored recordings. It cannot start, pause or erase them. Use the pendant itself; Limitless's guides explain the button and light behavior for your model.
+                    The pendant's own light shows its state; this app does not show whether it is listening. The app only reads stored recordings and cannot start, pause or erase them.
                     """)
-                HStack(spacing: 16) {
-                    Link("Light colors", destination: URL(string: "https://help.limitless.ai/en/articles/10542073-what-do-the-different-pendant-led-light-colors-mean")!)
-                    Link("Pendant FAQ", destination: URL(string: "https://help.limitless.ai/en/articles/9124757-pendant-faq")!)
-                }
-                .font(.caption)
             }
             .padding(.top, 8)
         }
