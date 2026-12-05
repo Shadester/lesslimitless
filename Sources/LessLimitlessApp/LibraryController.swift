@@ -299,12 +299,40 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    func toggle(_ item: ActionItem) async {
+    /// Applies `change` to the action items of the recording that owns `item`, then saves it.
+    private func updateActionItems(owning item: ActionItem, _ change: (inout [ActionItem]) -> Void) async {
         guard let recordingID = item.recordingID,
-              var recording = recordings.first(where: { $0.id == recordingID }),
-              let index = recording.actionItems.firstIndex(where: { $0.id == item.id }) else { return }
-        recording.actionItems[index].state = item.state == .completed ? .open : .completed
+              var recording = recordings.first(where: { $0.id == recordingID }) else { return }
+        change(&recording.actionItems)
         await save(recording)
+    }
+
+    func toggle(_ item: ActionItem) async {
+        await updateActionItems(owning: item) { items in
+            guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+            items[index].state = item.state == .completed ? .open : .completed
+        }
+    }
+
+    /// Re-summarizing a recording regenerates its items from scratch, so manual edits
+    /// and deletions are lost then; only completed state is carried over (by text).
+    func editActionItem(_ item: ActionItem, text: String) async {
+        await updateActionItems(owning: item) { items in
+            guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+            items[index].text = text
+        }
+    }
+
+    func deleteActionItem(_ item: ActionItem) async {
+        await updateActionItems(owning: item) { $0.removeAll { $0.id == item.id } }
+    }
+
+    func clearCompletedActionItems() async {
+        for recording in recordings where recording.actionItems.contains(where: { $0.state == .completed }) {
+            var updated = recording
+            updated.actionItems.removeAll { $0.state == .completed }
+            await save(updated)
+        }
     }
 
     private static func normalizedActionItemText(_ text: String) -> String {

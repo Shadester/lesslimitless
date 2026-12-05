@@ -502,38 +502,121 @@ struct PendantView: View {
 
 struct TasksView: View {
     @EnvironmentObject private var library: LibraryController
+    @State private var showCompleted = false
 
     private var items: [ActionItem] {
         library.recordings
             .sorted { $0.startedAt > $1.startedAt }
             .flatMap(\.actionItems)
-            .sorted { ($0.state == .completed ? 1 : 0) < ($1.state == .completed ? 1 : 0) }
+    }
+
+    private func recording(for item: ActionItem) -> LibraryRecording? {
+        library.recordings.first { $0.id == item.recordingID }
     }
 
     var body: some View {
-        Group {
-            if items.isEmpty {
-                ContentUnavailableView("No action items yet", systemImage: "checklist", description: Text("Summarize a recording to extract action items."))
-            } else {
-                List(items) { task in
-                    HStack(alignment: .top, spacing: 12) {
-                        Button {
-                            Task { await library.toggle(task) }
-                        } label: {
-                            Image(systemName: task.state == .completed ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(task.state == .completed ? Color.green : Color.secondary)
-                        }.buttonStyle(.plain)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(task.text).strikethrough(task.state == .completed)
-                            if let owner = task.owner {
-                                Text(owner).font(.caption).foregroundStyle(.secondary)
+        let open = items.filter { $0.state == .open }
+        let completed = items.filter { $0.state == .completed }
+        NavigationStack {
+            Group {
+                if items.isEmpty {
+                    ContentUnavailableView("No action items yet", systemImage: "checklist", description: Text("Summarize a recording to extract action items."))
+                } else {
+                    List {
+                        Section("Open") {
+                            if open.isEmpty {
+                                Text("Nothing left to do.").foregroundStyle(.secondary)
+                            }
+                            ForEach(open) { TaskRow(task: $0, recording: recording(for: $0)) }
+                        }
+                        if !completed.isEmpty {
+                            Section {
+                                DisclosureGroup("Completed (\(completed.count))", isExpanded: $showCompleted) {
+                                    ForEach(completed) { TaskRow(task: $0, recording: recording(for: $0)) }
+                                }
                             }
                         }
-                    }.padding(.vertical, 5)
+                    }
+                    .animation(.default, value: items)
+                }
+            }
+            .navigationTitle("Tasks")
+            .navigationDestination(for: UUID.self) { id in
+                if let recording = library.recordings.first(where: { $0.id == id }) {
+                    LibraryDetailView(recording: recording)
+                }
+            }
+            .toolbar {
+                ToolbarItem {
+                    Button("Clear Completed", systemImage: "trash") { Task { await library.clearCompletedActionItems() } }
+                        .disabled(completed.isEmpty)
                 }
             }
         }
-        .navigationTitle("Tasks")
+    }
+}
+
+/// One action item: tick it, double-click to edit, jump to its recording, or delete it.
+private struct TaskRow: View {
+    @EnvironmentObject private var library: LibraryController
+    let task: ActionItem
+    let recording: LibraryRecording?
+    @State private var isEditing = false
+    @State private var text = ""
+    @FocusState private var fieldFocused: Bool
+
+    private var isCompleted: Bool { task.state == .completed }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Button {
+                Task { await library.toggle(task) }
+            } label: {
+                Image(systemName: isCompleted ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isCompleted ? Color.green : Color.secondary)
+            }.buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 4) {
+                if isEditing {
+                    TextField("Task", text: $text)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($fieldFocused)
+                        .onSubmit(commitEdit)
+                        .onExitCommand { isEditing = false }
+                } else {
+                    Text(task.text)
+                        .strikethrough(isCompleted)
+                        .foregroundStyle(isCompleted ? .secondary : .primary)
+                        .onTapGesture(count: 2, perform: beginEdit)
+                }
+                HStack(spacing: 6) {
+                    if let owner = task.owner { Text(owner) }
+                    if let recording {
+                        NavigationLink(value: recording.id) {
+                            Text("\(recording.title) · \(recording.startedAt.formatted(date: .abbreviated, time: .shortened))")
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 5)
+        .contextMenu {
+            Button("Edit", action: beginEdit)
+            Button("Delete", role: .destructive) { Task { await library.deleteActionItem(task) } }
+        }
+    }
+
+    private func beginEdit() {
+        text = task.text
+        isEditing = true
+        fieldFocused = true
+    }
+
+    private func commitEdit() {
+        isEditing = false
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != task.text else { return }
+        Task { await library.editActionItem(task, text: trimmed) }
     }
 }
 
