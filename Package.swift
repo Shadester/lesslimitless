@@ -14,6 +14,8 @@ var products: [Product] = [
     .executable(name: "lesslimitless", targets: ["lesslimitless"])
 ]
 
+var packageDependencies: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0")]
+
 var targets: [Target] = [
     .systemLibrary(name: "COpus", pkgConfig: "opus", providers: [.apt(["libopus-dev"]), .brew(["opus"])]),
     .target(name: "Domain", path: "Sources/Domain"),
@@ -30,9 +32,10 @@ var targets: [Target] = [
 
 #if !os(Linux)
 products.append(.executable(name: "LessLimitlessApp", targets: ["LessLimitlessApp"]))
+packageDependencies.append(.package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.5"))
 targets.append(.executableTarget(
     name: "LessLimitlessApp",
-    dependencies: ["Domain", "PendantKit"],
+    dependencies: ["Domain", "PendantKit", .product(name: "FluidAudio", package: "FluidAudio")],
     path: "Sources/LessLimitlessApp"
 ))
 #endif
@@ -41,6 +44,6 @@ let package = Package(
     name: "LessLimitless",
     platforms: [.macOS("26.0")],
     products: products,
-    dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0")],
+    dependencies: packageDependencies,
     targets: targets
 )

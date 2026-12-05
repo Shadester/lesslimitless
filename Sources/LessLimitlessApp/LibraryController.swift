@@ -426,8 +426,19 @@ final class LibraryController: ObservableObject {
                 let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
                 return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
             }.value
+            // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
+            // the transcript is kept without speakers rather than failing the recording.
+            var segments = result.segments
+            if !segments.isEmpty {
+                setStage("Telling speakers apart", for: activity)
+                if let spans = try? await SpeakerDiarizer.spans(in: mediaURL), !spans.isEmpty {
+                    segments = segments.assigningSpeakers(spans)
+                }
+                setStage(nil, for: activity)
+            }
             try await store.update(id: recording.id) {
-                $0.transcriptSegments = result.segments
+                $0.transcriptSegments = segments
+                $0.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
                 $0.englishSegments = [] // a translation of the old transcript no longer fits
                 $0.language = result.language
                 $0.processingState = .ready

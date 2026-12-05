@@ -34,6 +34,22 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(segments.droppingWrongScriptGibberish(language: "si"), segments, "script not in the table: keep everything")
     }
 
+    func testSpeakersAreAssignedByLargestOverlapAndNumberedByFirstAppearance() {
+        let segments = [
+            TranscriptSegment(startTime: 0, endTime: 4, text: "a"),
+            TranscriptSegment(startTime: 4, endTime: 8, text: "b"),
+            TranscriptSegment(startTime: 8, endTime: 12, text: "c"),
+            TranscriptSegment(startTime: 20, endTime: 22, text: "d")
+        ]
+        let spans = [
+            SpeakerSpan(id: "zeta", start: 0, end: 5),    // 4 s of "a", 1 s of "b"
+            SpeakerSpan(id: "alpha", start: 5, end: 12)   // 3 s of "b", 4 s of "c"
+        ]
+        let labelled = segments.assigningSpeakers(spans)
+        XCTAssertEqual(labelled.map(\.speaker), ["Speaker 1", "Speaker 2", "Speaker 2", nil])
+        XCTAssertEqual(labelled.map(\.text), ["a", "b", "c", "d"])
+    }
+
     func testRecordingDurationNeverBecomesNegative() {
         let start = Date(timeIntervalSince1970: 1_000)
         let recording = Recording(

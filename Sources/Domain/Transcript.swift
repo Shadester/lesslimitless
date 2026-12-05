@@ -110,6 +110,40 @@ extension Array where Element == TranscriptSegment {
     }
 }
 
+/// A stretch of audio one voice was heard in, as a diarizer reports it. `id` is the diarizer's own label.
+public struct SpeakerSpan: Hashable, Sendable {
+    public let id: String
+    public let start: TimeInterval
+    public let end: TimeInterval
+
+    public init(id: String, start: TimeInterval, end: TimeInterval) {
+        self.id = id
+        self.start = start
+        self.end = end
+    }
+}
+
+extension Array where Element == TranscriptSegment {
+    /// Gives each segment the voice that overlaps it most, named "Speaker 1", "Speaker 2", ... in order of first
+    /// appearance. A segment no voice overlaps keeps no speaker.
+    public func assigningSpeakers(_ spans: [SpeakerSpan]) -> [TranscriptSegment] {
+        var labels: [String: String] = [:]
+        return map { segment in
+            var overlap: [String: TimeInterval] = [:]
+            for span in spans {
+                let shared = Swift.min(segment.endTime, span.end) - Swift.max(segment.startTime, span.start)
+                if shared > 0 { overlap[span.id, default: 0] += shared }
+            }
+            // Ties go to the alphabetically first id so the result does not depend on dictionary order.
+            guard let best = overlap.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key })?.key else { return segment }
+            if labels[best] == nil { labels[best] = "Speaker \(labels.count + 1)" }
+            var labelled = segment
+            labelled.speaker = labels[best]
+            return labelled
+        }
+    }
+}
+
 public struct Transcript: Identifiable, Codable, Hashable, Sendable {
     public let id: UUID
     public let recordingID: UUID

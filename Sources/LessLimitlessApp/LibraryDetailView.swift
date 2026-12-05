@@ -369,7 +369,7 @@ struct LibraryDetailView: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
-            (segment.speaker.map { Text(draft.speakerName($0) + ": ").bold() } ?? Text("")) + Text(segment.text)
+            Text("\(Text(segment.speaker.map { draft.speakerName($0) + ": " } ?? "").bold())\(segment.text)")
         }
         .textSelection(.enabled)
         .padding(6)
