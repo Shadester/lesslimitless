@@ -162,7 +162,7 @@ struct LibraryDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Summary").font(.headline)
             Text(summary.text).textSelection(.enabled)
-            Text(summary.kind).font(.caption).foregroundStyle(.secondary)
+            Text("Generated \(summary.createdAt.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
         }
         .padding()
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))

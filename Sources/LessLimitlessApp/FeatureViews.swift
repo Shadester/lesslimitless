@@ -12,7 +12,6 @@ struct LibraryView: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var showingDeleteSelectionConfirmation = false
-    @State private var showingRetranscribeAllConfirmation = false
 
     private var recordings: [LibraryRecording] {
         let base = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -44,7 +43,7 @@ struct LibraryView: View {
                     ContentUnavailableView(
                         query.isEmpty ? "No local recordings" : "No matching recordings",
                         systemImage: query.isEmpty ? "waveform" : "magnifyingglass",
-                        description: Text(library.errorMessage ?? "Sync your pendant to build your local library.")
+                        description: Text(library.errorMessage ?? (query.isEmpty ? "Sync your pendant to build your local library." : "Try other words."))
                     )
                 }
             }
@@ -84,22 +83,19 @@ struct LibraryView: View {
                         }
                     }
                 }
-                ToolbarItem { Button("Refresh", systemImage: "arrow.clockwise") { Task { await library.reload() } } }
                 ToolbarItem {
                     Menu {
-                        Picker("Sort", selection: $sortOrder) {
+                        Picker("Sort by", selection: $sortOrder) {
                             ForEach(LibrarySortOrder.allCases) { order in
                                 Label(order.label, systemImage: order.symbol).tag(order)
                             }
                         }
+                        Divider()
+                        Toggle("Hide Recordings Without Speech", isOn: $hideEmpty)
                     } label: {
-                        Label("Sort: \(sortOrder.label)", systemImage: "arrow.up.arrow.down")
+                        Label("View", systemImage: "line.3.horizontal.decrease.circle")
                     }
-                }
-                ToolbarItem { Toggle("Hide empty", isOn: $hideEmpty) }
-                ToolbarItem {
-                    Button("Re-transcribe All", systemImage: "arrow.triangle.2.circlepath") { showingRetranscribeAllConfirmation = true }
-                        .disabled(settings.transcriptionJobTemplate == nil || library.transcribingID != nil)
+                    .help("Sort the list or hide recordings where no speech was found")
                 }
                 ToolbarItem {
                     Button(isSelecting ? "Done" : "Select") {
@@ -115,17 +111,6 @@ struct LibraryView: View {
                         ToolbarItem {
                             Button("Delete \(selectedIDs.count) Selected", systemImage: "trash") { showingDeleteSelectionConfirmation = true }
                         }
-                    }
-                }
-            }
-            .confirmationDialog(
-                "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.",
-                isPresented: $showingRetranscribeAllConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Re-transcribe All", role: .destructive) {
-                    Task {
-                        await library.retranscribeAll(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
                     }
                 }
             }
@@ -326,7 +311,7 @@ struct RecordView: View {
                         Button("Refresh Applications") { Task { await capture.refreshEligibleApplications() } }
                     }
                 }
-                Text("Audio is written locally in recoverable CAF segments with a manifest. Capture requires Screen Recording permission; microphone permission is requested only when enabled.")
+                Text("Audio stays on this Mac and is saved as you record, so a crash loses little. Recording needs Screen Recording permission; the microphone is only asked for when you turn it on.")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .frame(maxWidth: 620)
@@ -399,7 +384,7 @@ struct PendantView: View {
                     VStack(spacing: 16) {
                         DetailLine(label: "Connection", value: stateLabel)
                         DetailLine(label: "Battery", value: client.batteryPercent.map { "\($0)%" } ?? "—")
-                        DetailLine(label: "Durably stored pages", value: "\(client.storedPageCount)")
+                        DetailLine(label: "Pages saved on this Mac", value: "\(client.storedPageCount)")
                         if let status = client.deviceStatus {
                             if let used = status.usedPages, let total = status.totalPages {
                                 DetailLine(label: "Pendant storage", value: "\(used) of \(total) pages used")
@@ -418,7 +403,7 @@ struct PendantView: View {
                         Label(
                             settings.freePendantStorageAfterSync
                                 ? "After a sync, pages safely stored on this Mac are deleted from the pendant."
-                                : "Read-only sync never acknowledges or erases pendant pages.",
+                                : "Sync only reads from the pendant. Nothing is deleted from it.",
                             systemImage: settings.freePendantStorageAfterSync ? "externaldrive.badge.minus" : "externaldrive.badge.checkmark"
                         )
                             .foregroundStyle(.secondary)
@@ -475,7 +460,7 @@ struct PendantView: View {
                     } else {
                         Button("Scan Again") { client.scan() }.buttonStyle(.borderedProminent)
                             .disabled(client.state == .connecting || client.state == .discoveringServices)
-                        Button("Disable Bluetooth") { client.disable() }
+                        Button("Stop Using Bluetooth") { client.disable() }
                     }
                 }
 
@@ -504,8 +489,9 @@ struct PendantView: View {
 
                 PendantHelp()
 
-                Text(client.pageVaultError ?? "Pages are written to the local vault before anything is deleted from the pendant.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let error = client.pageVaultError {
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: 620)
             .padding(36)
@@ -539,13 +525,22 @@ struct PendantView: View {
     }
 
     private var stateLabel: String {
-        client.state.rawValue.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression).capitalized
+        switch client.state {
+        case .disabled: "Bluetooth not started"
+        case .bluetoothUnavailable: "Bluetooth unavailable"
+        case .unauthorized: "Bluetooth permission needed"
+        case .disconnected: "Not connected"
+        case .scanning: "Looking for your pendant"
+        case .connecting, .discoveringServices: "Connecting…"
+        case .ready: "Connected"
+        }
     }
 }
 
 struct TasksView: View {
     @EnvironmentObject private var library: LibraryController
     @State private var showCompleted = false
+    @State private var confirmingClear = false
 
     private var items: [ActionItem] {
         library.recordings
@@ -591,9 +586,16 @@ struct TasksView: View {
             }
             .toolbar {
                 ToolbarItem {
-                    Button("Clear Completed", systemImage: "trash") { Task { await library.clearCompletedActionItems() } }
+                    Button("Clear Completed", systemImage: "trash") { confirmingClear = true }
                         .disabled(completed.isEmpty)
                 }
+            }
+            .confirmationDialog(
+                "Delete \(completed.count) completed task(s)? This can't be undone.",
+                isPresented: $confirmingClear,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Completed", role: .destructive) { Task { await library.clearCompletedActionItems() } }
             }
         }
     }
@@ -665,6 +667,8 @@ private struct TaskRow: View {
 
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettingsController
+    @EnvironmentObject private var library: LibraryController
+    @State private var confirmingRetranscribeAll = false
 
     var body: some View {
         Form {
@@ -673,6 +677,15 @@ struct SettingsView: View {
                     ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
                 }
                 WhisperModelPicker()
+                Button("Re-transcribe All Recordings…") { confirmingRetranscribeAll = true }
+                    .disabled(settings.transcriptionJobTemplate == nil || library.transcribingID != nil)
+                if let total = library.transcriptionQueueTotal {
+                    ProgressView(value: Double(library.transcriptionQueueCompleted), total: Double(total)) {
+                        Text("Transcribing \(min(library.transcriptionQueueCompleted + 1, total)) of \(total)")
+                    }
+                }
+                Text("Use after changing the model or language. Replaces existing transcripts and summaries.")
+                    .font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("Advanced") {
                     TextField("whisper.cpp executable", text: $settings.whisperExecutablePath)
                     TextField("Model file", text: $settings.whisperModelPath)
@@ -729,6 +742,17 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
+        .confirmationDialog(
+            "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.",
+            isPresented: $confirmingRetranscribeAll,
+            titleVisibility: .visible
+        ) {
+            Button("Re-transcribe All", role: .destructive) {
+                Task {
+                    await library.retranscribeAll(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                }
+            }
+        }
     }
 }
 
@@ -810,7 +834,7 @@ private struct PendantHelp: View {
                     Blue: ready to pair. Purple: resetting. Solid red: recovery mode (hold the button until it goes out). Blinking red is an error: 3 blinks recording is restarting, 4 temperature out of range, 10 out of memory; slow pulsing red means a microphone failed to start.
                     """)
                 helpBlock("Start or stop listening", """
-                    Long-press the pendant's button to turn listening off or on. The pendant's own light shows its state; this app does not show whether it is listening. The app only reads stored recordings and cannot start, pause or erase them.
+                    Long-press the pendant's button to turn listening off or on. The pendant's own light shows its state, and the Pendant page shows whether it is listening. This app cannot start or stop listening. It reads stored recordings and only deletes them from the pendant if you turn on \"Free pendant storage after syncing\" in Settings.
                     """)
             }
             .padding(.top, 8)
