@@ -39,6 +39,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var notes: String
     public var tags: [String]
     public var transcriptSegments: [TranscriptSegment]
+    /// The transcript translated into English, line for line with `transcriptSegments`; empty until translated.
+    public var englishSegments: [TranscriptSegment]
     public var generatedArtifacts: [LibraryGeneratedArtifact]
     public var actionItems: [ActionItem]
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
@@ -64,6 +66,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         notes: String = "",
         tags: [String] = [],
         transcriptSegments: [TranscriptSegment] = [],
+        englishSegments: [TranscriptSegment] = [],
         generatedArtifacts: [LibraryGeneratedArtifact] = [],
         actionItems: [ActionItem] = [],
         language: String? = nil,
@@ -81,6 +84,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.notes = notes
         self.tags = tags
         self.transcriptSegments = transcriptSegments
+        self.englishSegments = englishSegments
         self.generatedArtifacts = generatedArtifacts
         self.actionItems = actionItems
         self.language = language
@@ -89,7 +93,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, generatedArtifacts, actionItems, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -111,6 +115,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             notes: try values.decode(String.self, forKey: .notes),
             tags: try values.decode([String].self, forKey: .tags),
             transcriptSegments: try values.decode([TranscriptSegment].self, forKey: .transcriptSegments),
+            englishSegments: try values.decodeIfPresent([TranscriptSegment].self, forKey: .englishSegments) ?? [],
             generatedArtifacts: try values.decode([LibraryGeneratedArtifact].self, forKey: .generatedArtifacts),
             actionItems: try values.decodeIfPresent([ActionItem].self, forKey: .actionItems) ?? [],
             language: try values.decodeIfPresent(String.self, forKey: .language),

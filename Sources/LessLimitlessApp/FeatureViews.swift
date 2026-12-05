@@ -724,6 +724,8 @@ struct SettingsView: View {
                 Picker("Spoken language", selection: $settings.transcriptionLanguage) {
                     ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
                 }
+                Text("Transcripts are written in the language spoken. Auto-detect listens across the whole recording; pick a language if it ever guesses wrong. For an English version of a recording, use Actions > Translate to English.")
+                    .font(.caption).foregroundStyle(.secondary)
                 WhisperModelPicker()
                 VStack(alignment: .leading, spacing: 6) {
                     Button("Re-transcribe All Recordings…") { confirmingRetranscribeAll = true }

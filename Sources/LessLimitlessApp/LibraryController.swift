@@ -89,6 +89,10 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    private func setStage(_ stage: String?, for activity: UUID) {
+        if let index = activities.firstIndex(where: { $0.id == activity }) { activities[index].stage = stage }
+    }
+
     private func setProgress(_ progress: Double, for activity: UUID) {
         if let index = activities.firstIndex(where: { $0.id == activity }) { activities[index].progress = progress }
     }
@@ -391,10 +395,27 @@ final class LibraryController: ObservableObject {
         let activity = begin(.transcribing, recording: recording.id)
         defer { end(activity) }
 
+        // "Auto" language: whisper's own guess uses only the first 30 seconds, and a recording that starts with
+        // noise or a few words gets called English and then written out as English. Listen across the whole
+        // recording instead, and tell whisper the answer.
+        var arguments = job.arguments.map { $0 == job.audioURL.path ? mediaURL.path : $0 }
+        if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
+           let modelFlag = arguments.firstIndex(of: "-m"), arguments.indices.contains(modelFlag + 1) {
+            setStage("Detecting the language", for: activity)
+            let executable = job.executableURL, model = URL(fileURLWithPath: arguments[modelFlag + 1])
+            let code = await Task.detached(priority: .utility) { () -> String? in
+                let sample = FileManager.default.temporaryDirectory.appendingPathComponent("language-sample-\(UUID().uuidString).wav")
+                defer { try? FileManager.default.removeItem(at: sample) }
+                guard (try? WhisperLanguageDetector.writeSpeechSample(from: mediaURL, to: sample)) == true else { return nil }
+                return WhisperLanguageDetector.choose(from: try? WhisperLanguageDetector.detect(executableURL: executable, modelURL: model, sampleURL: sample))
+            }.value
+            if let code { arguments[flag + 1] = code }
+            setStage(nil, for: activity)
+        }
         let configuredJob = LocalTranscriptionJob(
             executableURL: job.executableURL,
             audioURL: mediaURL,
-            arguments: job.arguments.map { $0 == job.audioURL.path ? mediaURL.path : $0 },
+            arguments: arguments,
             timeout: job.timeout,
             maximumOutputBytes: job.maximumOutputBytes,
             expectsTimestampedJSON: job.expectsTimestampedJSON
@@ -407,6 +428,7 @@ final class LibraryController: ObservableObject {
             }.value
             try await store.update(id: recording.id) {
                 $0.transcriptSegments = result.segments
+                $0.englishSegments = [] // a translation of the old transcript no longer fits
                 $0.language = result.language
                 $0.processingState = .ready
             }
@@ -417,6 +439,33 @@ final class LibraryController: ObservableObject {
                 errorMessage = "Transcription failed"
             }
             await reload()
+        }
+    }
+
+    /// Adds an English version of the transcript, translated by the summary provider. The original transcript is
+    /// never changed. Sends the transcript text to that provider.
+    func translateToEnglish(_ recording: LibraryRecording, backend: any SummaryBackend) async {
+        guard let store, !recording.transcriptSegments.isEmpty else { return }
+        errorMessage = nil
+        let activity = begin(.translating, recording: recording.id)
+        defer { end(activity) }
+        let translator = TranscriptTranslator(backend: backend)
+        let source = recording.transcriptSegments
+        let ranges = TranscriptTranslator.chunks(of: source)
+        var translations: [Int: String] = [:]
+        do {
+            for (index, range) in ranges.enumerated() {
+                translations.merge(try await translator.translate(source, in: range, language: recording.language).texts) { first, _ in first }
+                setProgress(Double(index + 1) / Double(ranges.count), for: activity)
+            }
+            let result = TranscriptTranslator.assemble(original: source, translations: translations)
+            try await store.update(id: recording.id) { $0.englishSegments = result.segments }
+            if result.missing > 0 { errorMessage = "\(result.missing) line(s) came back untranslated and show in the original language" }
+            await reload()
+        } catch LocalLibraryStoreError.recordingNotFound {
+            await reload()
+        } catch {
+            errorMessage = "Translation failed"
         }
     }
 
@@ -653,6 +702,7 @@ extension LibraryController {
                 try await store.update(id: id) { latest in
                     if hadTranscript {
                         latest.transcriptSegments = pieces[index]
+                        latest.englishSegments = []
                         latest.language = recording.language
                         latest.processingState = .ready
                     }
@@ -740,6 +790,7 @@ extension LibraryController {
         do {
             try await store.update(id: first.id) { latest in
                 if allTranscribed {
+                    latest.englishSegments = []
                     latest.transcriptSegments = transcript
                     latest.processingState = .ready
                 }

@@ -322,4 +322,18 @@ final class DomainTests: XCTestCase {
         let late = LibraryRecording(title: "late", source: .pendant(deviceName: "P"), startedAt: Date(timeIntervalSince1970: 200), pendantEncounterKey: "k2")
         XCTAssertEqual([late, early].recordingForPendantEncounter(keys: ["k1", "k2"], startedAt: nil)?.title, "early")
     }
+
+    func testEnglishTranscriptRoundTripsAndOlderLibrariesStillDecode() throws {
+        let english = [TranscriptSegment(startTime: 0, endTime: 2, text: "Hello")]
+        let recording = LibraryRecording(title: "T", source: .imported, transcriptSegments: [TranscriptSegment(startTime: 0, endTime: 2, text: "Hej")], englishSegments: english, language: "sv")
+        let data = try JSONEncoder().encode(recording)
+        XCTAssertEqual(try JSONDecoder().decode(LibraryRecording.self, from: data).englishSegments, english)
+
+        // A library written before translations existed has no englishSegments key at all.
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json.removeValue(forKey: "englishSegments")
+        let legacy = try JSONDecoder().decode(LibraryRecording.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertTrue(legacy.englishSegments.isEmpty)
+        XCTAssertEqual(legacy.transcriptSegments.map(\.text), ["Hej"])
+    }
 }

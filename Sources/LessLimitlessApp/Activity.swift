@@ -3,7 +3,7 @@ import Foundation
 /// Something the app is doing that takes a while, so the interface can say so: shown on the recording it
 /// concerns, and in the sidebar from any page.
 struct Activity: Identifiable, Equatable {
-    enum Kind { case transcribing, summarizing, cutting, deleting, saving }
+    enum Kind { case transcribing, summarizing, translating, cutting, deleting, saving }
 
     let id = UUID()
     let kind: Kind
@@ -12,13 +12,17 @@ struct Activity: Identifiable, Equatable {
     let started = Date()
     /// 0...1 when the work reports it (transcription does); nil shows a plain spinner.
     var progress: Double?
+    /// A step before the main work ("Detecting the language"), shown instead of the usual label.
+    var stage: String?
 
     /// "Transcribing…", with the percentage when known.
     var label: String {
+        if let stage { return stage + "…" }
         let base: String
         switch kind {
         case .transcribing: base = "Transcribing"
         case .summarizing: base = "Summarizing"
+        case .translating: base = "Translating to English"
         case .cutting: base = "Cutting the recording"
         case .deleting: base = "Deleting"
         case .saving: base = "Saving the recording"

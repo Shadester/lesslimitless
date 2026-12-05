@@ -12,6 +12,8 @@ struct LibraryDetailView: View {
     @State private var confirmingDeleteAudio = false
     @State private var confirmingDelete = false
     @State private var showingSuggestions = false
+    @State private var showEnglish = false
+    @State private var confirmingTranslate = false
     @State private var cutNotice: String?
     @StateObject private var playback = LibraryPlaybackController()
 
@@ -86,6 +88,11 @@ struct LibraryDetailView: View {
                         Button("Merge with Next Conversation") { merge(with: neighbors.next, isNext: true) }
                             .disabled(cutBlocker != nil || neighbors.next == nil || isWorking)
                     }
+                    Section("Language") {
+                        Button("Translate to English…") { confirmingTranslate = true }
+                            .disabled(draft.transcriptSegments.isEmpty || !draft.englishSegments.isEmpty || draft.language == "en"
+                                      || settings.summaryBackend == nil || isWorking)
+                    }
                     Section("Redo") {
                         Button("Transcribe Again") { transcribe() }
                             .disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
@@ -105,6 +112,19 @@ struct LibraryDetailView: View {
             }
         }
         .focusedSceneValue(\.recordingActions, menuActions)
+        .confirmationDialog(
+            "Translate the transcript to English? It is added next to the original, which stays as it is. \(settings.privacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.privacyStatus.text)).")",
+            isPresented: $confirmingTranslate,
+            titleVisibility: .visible
+        ) {
+            Button("Translate to English") {
+                guard let backend = settings.summaryBackend else { return }
+                Task {
+                    await library.translateToEnglish(draft, backend: backend)
+                    showEnglish = true
+                }
+            }
+        }
         .sheet(isPresented: $showingSuggestions) {
             if let backend = settings.summaryBackend {
                 ConversationSuggestionsSheet(recording: draft, backend: backend) { runCuts($0) }
@@ -184,6 +204,7 @@ struct LibraryDetailView: View {
         var parts = [draft.source.displayName]
         if let duration = draft.duration { parts.append(duration.formattedDuration) }
         parts.append(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
+        if let language = draft.language, let name = Locale(identifier: "en").localizedString(forLanguageCode: language) { parts.append(name) }
         if draft.mediaRelativePath == nil { parts.append("Audio deleted") }
         return parts.joined(separator: " · ")
     }
@@ -240,7 +261,18 @@ struct LibraryDetailView: View {
 
     @ViewBuilder
     private var transcriptBody: some View {
-        Text("Transcript").font(.headline)
+        HStack {
+            Text("Transcript").font(.headline)
+            if !draft.englishSegments.isEmpty {
+                Picker("Language", selection: $showEnglish) {
+                    Text(originalLanguageName).tag(false)
+                    Text("English").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
         if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
             Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
         }
@@ -248,11 +280,16 @@ struct LibraryDetailView: View {
             Text(transcriptEmptyState).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(draft.transcriptSegments) { segment in
+                ForEach(showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments) { segment in
                     segmentRow(segment)
                 }
             }
         }
+    }
+
+    /// "Swedish" for the original-language side of the transcript switch.
+    private var originalLanguageName: String {
+        draft.language.flatMap { Locale(identifier: "en").localizedString(forLanguageCode: $0) } ?? "Original"
     }
 
     private var transcriptEmptyState: String {
