@@ -50,6 +50,16 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(labelled.map(\.text), ["a", "b", "c", "d"])
     }
 
+    func testWordsAreGroupedIntoLinesAtSentenceEndsAndPauses() {
+        func word(_ text: String, _ start: Double) -> TimedWord { TimedWord(word: text, start: start, end: start + 0.4) }
+        let words = [word("Hej", 0), word("där.", 0.5), word("Hur", 1.0), word("mår", 1.5), word("du", 5.0), word("idag?", 5.5)]
+        let lines = TranscriptSegment.segments(fromWords: words)
+        XCTAssertEqual(lines.map(\.text), ["Hej där.", "Hur mår", "du idag?"], "a full stop ends a line, and so does a pause over a second")
+        XCTAssertEqual(lines[2].startTime, 5.0)
+        XCTAssertEqual(lines[2].endTime, 5.9, accuracy: 0.001)
+        XCTAssertEqual(TranscriptSegment.segments(fromWords: []), [])
+    }
+
     func testRecordingDurationNeverBecomesNegative() {
         let start = Date(timeIntervalSince1970: 1_000)
         let recording = Recording(

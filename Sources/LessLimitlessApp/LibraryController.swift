@@ -1,6 +1,7 @@
 import Combine
 import Domain
 import Foundation
+import NaturalLanguage
 import PendantKit
 
 @MainActor
@@ -421,14 +422,25 @@ final class LibraryController: ObservableObject {
             expectsTimestampedJSON: job.expectsTimestampedJSON
         )
         do {
-            let relay = ProgressRelay(self, activity: activity)
-            let result = try await Task.detached(priority: .utility) {
-                let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
-                return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
-            }.value
+            let transcribed: (segments: [TranscriptSegment], language: String?)
+            if job.engine == .fluidAudio {
+                setStage("Transcribing with FluidAudio", for: activity)
+                let segments = try await FluidAudioTranscriber.transcribe(mediaURL).collapsingHallucinatedRepeats()
+                // Parakeet does not report a language; read it off the text so summaries and translation know it.
+                let language = NLLanguageRecognizer.dominantLanguage(for: segments.map(\.text).joined(separator: " "))?.rawValue
+                transcribed = (segments, language)
+                setStage(nil, for: activity)
+            } else {
+                let relay = ProgressRelay(self, activity: activity)
+                let result = try await Task.detached(priority: .utility) {
+                    let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
+                    return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
+                }.value
+                transcribed = (result.segments, result.language)
+            }
             // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
             // the transcript is kept without speakers rather than failing the recording.
-            var segments = result.segments
+            var segments = transcribed.segments
             if !segments.isEmpty {
                 setStage("Telling speakers apart", for: activity)
                 if let spans = try? await SpeakerDiarizer.spans(in: mediaURL), !spans.isEmpty {
@@ -440,7 +452,7 @@ final class LibraryController: ObservableObject {
                 $0.transcriptSegments = segments
                 $0.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
                 $0.englishSegments = [] // a translation of the old transcript no longer fits
-                $0.language = result.language
+                $0.language = transcribed.language
                 $0.processingState = .ready
             }
             await reload()

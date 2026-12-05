@@ -110,6 +110,40 @@ extension Array where Element == TranscriptSegment {
     }
 }
 
+/// One recognized word with its time in the audio, from an engine that reports words rather than segments.
+public struct TimedWord: Hashable, Sendable {
+    public let word: String
+    public let start: TimeInterval
+    public let end: TimeInterval
+
+    public init(word: String, start: TimeInterval, end: TimeInterval) {
+        self.word = word
+        self.start = start
+        self.end = end
+    }
+}
+
+extension TranscriptSegment {
+    /// Groups words into lines the way whisper's segments read: a line ends after sentence-ending punctuation,
+    /// at a pause longer than `maximumGap`, or at `maximumWords`.
+    public static func segments(fromWords words: [TimedWord], maximumGap: TimeInterval = 1, maximumWords: Int = 40) -> [TranscriptSegment] {
+        var result: [TranscriptSegment] = []
+        var line: [TimedWord] = []
+        func flush() {
+            guard let first = line.first, let last = line.last else { return }
+            result.append(TranscriptSegment(startTime: first.start, endTime: last.end, text: line.map(\.word).joined(separator: " ")))
+            line = []
+        }
+        for word in words {
+            if let last = line.last, word.start - last.end > maximumGap { flush() }
+            line.append(word)
+            if line.count >= maximumWords || word.word.last.map({ ".?!".contains($0) }) == true { flush() }
+        }
+        flush()
+        return result
+    }
+}
+
 /// A stretch of audio one voice was heard in, as a diarizer reports it. `id` is the diarizer's own label.
 public struct SpeakerSpan: Hashable, Sendable {
     public let id: String
