@@ -24,10 +24,10 @@ public enum WhisperLanguageDetector {
         return Detection(code: String(output[code]), probability: value)
     }
 
-    /// The language to give whisper, or nil to leave it on "auto". Only languages the app supports count, and the
+    /// The language to give whisper, or nil to leave it on "auto". Any language whisper knows counts, but the
     /// answer has to be confident: a vague one is no better than whisper's own guess.
-    public static func choose(from detection: Detection?, allowed: Set<String> = ["sv", "en"], minimumProbability: Double = 0.6) -> String? {
-        guard let detection, allowed.contains(detection.code), detection.probability >= minimumProbability else { return nil }
+    public static func choose(from detection: Detection?, minimumProbability: Double = 0.6) -> String? {
+        guard let detection, detection.probability >= minimumProbability else { return nil }
         return detection.code
     }
 

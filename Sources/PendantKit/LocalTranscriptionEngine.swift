@@ -89,7 +89,9 @@ public final class LocalTranscriptionEngine {
         }
         try? FileManager.default.removeItem(at: sidecarURL)
         let parsed = try Self.parseTimestampedJSON(sidecarData)
-        let segments = parsed.segments.collapsingHallucinatedRepeats().droppingNonLatinGibberish()
+        let requested = job.arguments.firstIndex(of: "-l").flatMap { job.arguments.indices.contains($0 + 1) ? job.arguments[$0 + 1] : nil }
+        let language = parsed.language ?? (requested == "auto" ? nil : requested)
+        let segments = parsed.segments.collapsingHallucinatedRepeats().droppingWrongScriptGibberish(language: language)
         return LocalTranscriptionResult(text: parsed.text, segments: segments, language: parsed.language, provenance: provenance)
     }
 

@@ -9,12 +9,12 @@ final class WhisperLanguageDetectorTests: XCTestCase {
         XCTAssertNil(WhisperLanguageDetector.parseDetection("nothing here"))
     }
 
-    func testOnlyAConfidentSupportedLanguageIsUsed() {
+    func testOnlyAConfidentLanguageIsUsed() {
         func pick(_ code: String, _ p: Double) -> String? { WhisperLanguageDetector.choose(from: .init(code: code, probability: p)) }
         XCTAssertEqual(pick("sv", 0.92), "sv")
         XCTAssertEqual(pick("en", 0.61), "en")
+        XCTAssertEqual(pick("ru", 0.99), "ru", "any language whisper knows")
         XCTAssertNil(pick("en", 0.49), "an unsure answer is no better than whisper's own guess")
-        XCTAssertNil(pick("da", 0.99), "not a language the app supports")
         XCTAssertNil(WhisperLanguageDetector.choose(from: nil))
     }
 

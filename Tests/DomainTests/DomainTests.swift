@@ -21,15 +21,17 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(notLooped.collapsingHallucinatedRepeats(), notLooped)
     }
 
-    func testDroppingNonLatinGibberishKeepsSwedishAndEnglishDropsOtherScripts() {
+    func testDroppingWrongScriptGibberishFollowsTheRecordingLanguage() {
         let segments = [
             TranscriptSegment(startTime: 0, endTime: 2, text: "වවවවවවවවවවව"),
             TranscriptSegment(startTime: 2, endTime: 4, text: "Öppna dörren, tack."),
-            TranscriptSegment(startTime: 4, endTime: 6, text: "(door opens)"),
+            TranscriptSegment(startTime: 4, endTime: 6, text: "Привет, как дела?"),
             TranscriptSegment(startTime: 6, endTime: 8, text: "")
         ]
-        let filtered = segments.droppingNonLatinGibberish()
-        XCTAssertEqual(filtered.map(\.text), ["Öppna dörren, tack.", "(door opens)", ""])
+        XCTAssertEqual(segments.droppingWrongScriptGibberish(language: "sv").map(\.text), ["Öppna dörren, tack.", ""])
+        XCTAssertEqual(segments.droppingWrongScriptGibberish(language: "ru").map(\.text), ["Привет, как дела?", ""])
+        XCTAssertEqual(segments.droppingWrongScriptGibberish(language: nil), segments, "unknown language: keep everything")
+        XCTAssertEqual(segments.droppingWrongScriptGibberish(language: "si"), segments, "script not in the table: keep everything")
     }
 
     func testRecordingDurationNeverBecomesNegative() {

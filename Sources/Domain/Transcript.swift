@@ -80,21 +80,34 @@ extension Array where Element == TranscriptSegment {
     /// The multilingual whisper model occasionally hallucinates confident text in
     /// the wrong script entirely (Sinhala, CJK, Georgian, ...) on noise/silence,
     /// instead of correctly emitting nothing — a different failure mode than the
-    /// repeat-loop `collapsingHallucinatedRepeats` targets. This app only supports
-    /// Swedish and English, both Latin-script, so a segment with no Latin letters
-    /// at all is never real output.
-    public func droppingNonLatinGibberish() -> [TranscriptSegment] {
-        filter { segment in
-            segment.text.isEmpty || segment.text.unicodeScalars.contains { Self.latinLetters.contains($0) }
+    /// repeat-loop `collapsingHallucinatedRepeats` targets. A segment with no letters
+    /// in the script of the recording's language is never real output. An unknown
+    /// language, or one whose script is not in `scriptRanges`, keeps everything:
+    /// losing real text is worse than keeping some noise.
+    public func droppingWrongScriptGibberish(language: String?) -> [TranscriptSegment] {
+        guard let language, let ranges = Self.scriptRanges(for: language) else { return self }
+        return filter { segment in
+            segment.text.isEmpty || segment.text.unicodeScalars.contains { scalar in ranges.contains { $0.contains(scalar.value) } }
         }
     }
 
-    private static let latinLetters: CharacterSet = {
-        var set = CharacterSet(charactersIn: "a"..."z")
-        set.formUnion(CharacterSet(charactersIn: "A"..."Z"))
-        set.formUnion(CharacterSet(charactersIn: UnicodeScalar(0x00C0)!...UnicodeScalar(0x024F)!)) // Latin-1 Supplement + Latin Extended-A/B: å, ä, ö, é, etc.
-        return set
-    }()
+    // ponytail: hand-written ranges for the common scripts; add a row when another script's recordings lose text.
+    private static func scriptRanges(for language: String) -> [ClosedRange<UInt32>]? {
+        let maximal = Locale.Language(identifier: language).maximalIdentifier
+        switch Locale.Language(identifier: maximal).script?.identifier {
+        case "Latn": return [0x41...0x5A, 0x61...0x7A, 0x00C0...0x024F, 0x1E00...0x1EFF] // + Latin Extended Additional (Vietnamese)
+        case "Cyrl": return [0x0400...0x052F]
+        case "Grek": return [0x0370...0x03FF, 0x1F00...0x1FFF]
+        case "Arab": return [0x0600...0x06FF, 0x0750...0x077F]
+        case "Hebr": return [0x0590...0x05FF]
+        case "Deva": return [0x0900...0x097F]
+        case "Thai": return [0x0E00...0x0E7F]
+        case "Hans", "Hant": return [0x4E00...0x9FFF]
+        case "Jpan": return [0x3040...0x30FF, 0x4E00...0x9FFF]
+        case "Kore": return [0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF, 0x4E00...0x9FFF]
+        default: return nil
+        }
+    }
 }
 
 public struct Transcript: Identifiable, Codable, Hashable, Sendable {
