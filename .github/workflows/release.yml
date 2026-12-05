@@ -17,7 +17,7 @@ jobs:
         with:
           xcode-version: latest
       - name: Install native dependencies
-        run: brew install opus pkg-config
+        run: brew install opus pkg-config whisper.cpp ggml libomp
       - name: Import Developer ID certificate
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
