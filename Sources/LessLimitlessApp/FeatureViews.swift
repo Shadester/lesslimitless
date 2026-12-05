@@ -11,6 +11,8 @@ struct LibraryView: View {
     @State private var sortOrder: LibrarySortOrder = .newest
     @State private var hideEmpty = false
     @State private var selectedIDs: Set<UUID> = []
+    /// Select mode: rows show checkboxes and a click ticks a row. Otherwise a click opens it.
+    @State private var isSelecting = false
     @State private var openedID: UUID?
     @State private var showingDeleteSelectionConfirmation = false
     @State private var mergeError: String?
@@ -36,11 +38,14 @@ struct LibraryView: View {
                 // The list is built once the recordings are loaded: created empty and filled a moment later,
                 // its rows were measured too short on first launch (only titles showed, clipped).
                 if library.hasLoaded {
-                    List(selection: $selectedIDs) {
+                    List {
                         ForEach(sections) { group in
                             Section(group.title) {
                                 ForEach(group.recordings) { recording in
-                                    LibraryRecordingRow(recording: recording).tag(recording.id)
+                                    LibraryRecordingRow(recording: recording, selecting: isSelecting, selected: selectedIDs.contains(recording.id))
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { click(recording.id) }
+                                        .contextMenu { rowMenu(for: selectedIDs.contains(recording.id) ? selectedIDs : [recording.id]) }
                                 }
                             }
                         }
@@ -49,12 +54,8 @@ struct LibraryView: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .contextMenu(forSelectionType: UUID.self) { ids in
-                rowMenu(for: ids)
-            } primaryAction: { ids in
-                if ids.count == 1 { openedID = ids.first }
-            }
             .onDeleteCommand { if !selectedIDs.isEmpty { showingDeleteSelectionConfirmation = true } }
+            .onExitCommand { if isSelecting { endSelecting() } }
             .navigationDestination(item: $openedID) { id in
                 if let recording = library.recordings.first(where: { $0.id == id }) {
                     LibraryDetailView(recording: recording)
@@ -126,6 +127,7 @@ struct LibraryView: View {
                         Divider()
                         Toggle("Hide Recordings Without Speech", isOn: $hideEmpty)
                         Button("Select Recordings Without Speech") {
+                            isSelecting = true
                             selectedIDs = Set(recordings.filter(\.isEmptyTranscript).map(\.id))
                         }
                     } label: {
@@ -133,10 +135,18 @@ struct LibraryView: View {
                     }
                     .help("Sort the list, or hide or select recordings where no speech was found")
                 }
-                if !selectedIDs.isEmpty {
+                if isSelecting {
                     ToolbarItem {
-                        Button("Delete \(selectedIDs.count) Selected", systemImage: "trash") { showingDeleteSelectionConfirmation = true }
+                        Button("Select All") { selectedIDs = Set(recordings.map(\.id)) }
                     }
+                    ToolbarItem {
+                        Menu("\(selectedIDs.count) Selected") { rowMenu(for: selectedIDs) }
+                            .disabled(selectedIDs.isEmpty)
+                    }
+                }
+                ToolbarItem {
+                    Button(isSelecting ? "Done" : "Select") { isSelecting ? endSelecting() : beginSelecting() }
+                        .help(isSelecting ? "Stop selecting" : "Tick several recordings to delete, transcribe or merge them")
                 }
             }
             .alert("Could not merge", isPresented: Binding(get: { mergeError != nil }, set: { if !$0 { mergeError = nil } })) {
@@ -156,6 +166,25 @@ struct LibraryView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func beginSelecting() { isSelecting = true }
+
+    private func endSelecting() {
+        isSelecting = false
+        selectedIDs.removeAll()
+    }
+
+    /// Select mode ticks the row. Otherwise a click opens it, and Cmd- or Shift-click starts selecting with that row.
+    private func click(_ id: UUID) {
+        if isSelecting {
+            if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+        } else if NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift) {
+            isSelecting = true
+            selectedIDs = [id]
+        } else {
+            openedID = id
         }
     }
 
@@ -215,11 +244,18 @@ struct LibraryView: View {
 private struct LibraryRecordingRow: View {
     @EnvironmentObject private var library: LibraryController
     let recording: LibraryRecording
+    var selecting = false
+    var selected = false
 
     private var activity: Activity? { library.activity(for: recording.id) }
 
     var body: some View {
         HStack(spacing: 12) {
+            if selecting {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .imageScale(.large)
+            }
             Image(systemName: sourceSymbol).foregroundStyle(Color.accentColor).frame(width: 26)
             VStack(alignment: .leading, spacing: 4) {
                 Text(recording.title).font(.headline)
