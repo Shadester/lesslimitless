@@ -7,11 +7,19 @@ struct LibraryView: View {
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var settings: AppSettingsController
     @State private var query = ""
+    @State private var sortOrder: LibrarySortOrder = .newest
+    @State private var hideEmpty = false
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var showingDeleteSelectionConfirmation = false
+    @State private var showingRetranscribeAllConfirmation = false
 
     private var recordings: [LibraryRecording] {
-        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let base = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? library.recordings
             : library.searchResults.map(\.recording)
+        let filtered = hideEmpty ? base.filter { !$0.isEmptyTranscript } : base
+        return sortOrder.sort(filtered)
     }
 
     var body: some View {
@@ -19,8 +27,14 @@ struct LibraryView: View {
             List {
                 Section("Local recordings") {
                     ForEach(recordings) { recording in
-                        NavigationLink { LibraryDetailView(recording: recording) } label: {
-                            LibraryRecordingRow(recording: recording)
+                        if isSelecting {
+                            SelectableRecordingRow(recording: recording, isSelected: selectedIDs.contains(recording.id))
+                                .contentShape(Rectangle())
+                                .onTapGesture { toggleSelection(recording.id) }
+                        } else {
+                            NavigationLink { LibraryDetailView(recording: recording) } label: {
+                                LibraryRecordingRow(recording: recording)
+                            }
                         }
                     }
                 }
@@ -35,15 +49,103 @@ struct LibraryView: View {
                 }
             }
             .searchable(text: $query, prompt: "Search transcript, notes, tags, and summaries")
-            .onChange(of: query) { _, value in Task { await library.search(value) } }
+            .onChange(of: query) { _, value in
+                selectedIDs.removeAll()
+                Task { await library.search(value) }
+            }
+            .onChange(of: hideEmpty) { _, _ in selectedIDs.removeAll() }
             .task {
                 await library.reload()
-                await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryConfiguration: settings.autoSummarize ? settings.llmConfiguration : nil)
+                await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
             }
             .navigationTitle("Library")
             .toolbar {
+                if let total = library.transcriptionQueueTotal {
+                    ToolbarItem {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Transcribing \(library.transcriptionQueueCompleted + 1) of \(total)")
+                        }
+                    }
+                }
                 ToolbarItem { Button("Refresh", systemImage: "arrow.clockwise") { Task { await library.reload() } } }
+                ToolbarItem {
+                    Menu {
+                        Picker("Sort", selection: $sortOrder) {
+                            ForEach(LibrarySortOrder.allCases) { order in
+                                Label(order.label, systemImage: order.symbol).tag(order)
+                            }
+                        }
+                    } label: {
+                        Label("Sort: \(sortOrder.label)", systemImage: "arrow.up.arrow.down")
+                    }
+                }
+                ToolbarItem { Toggle("Hide empty", isOn: $hideEmpty) }
+                ToolbarItem {
+                    Button("Re-transcribe All", systemImage: "arrow.triangle.2.circlepath") { showingRetranscribeAllConfirmation = true }
+                        .disabled(settings.transcriptionJobTemplate == nil || library.transcribingID != nil)
+                }
+                ToolbarItem {
+                    Button(isSelecting ? "Done" : "Select") {
+                        isSelecting.toggle()
+                        selectedIDs.removeAll()
+                    }
+                }
+                if isSelecting {
+                    ToolbarItem {
+                        Button("Select Empty") { selectedIDs = Set(recordings.filter(\.isEmptyTranscript).map(\.id)) }
+                    }
+                    if !selectedIDs.isEmpty {
+                        ToolbarItem {
+                            Button("Delete \(selectedIDs.count) Selected", systemImage: "trash") { showingDeleteSelectionConfirmation = true }
+                        }
+                    }
+                }
             }
+            .confirmationDialog(
+                "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.",
+                isPresented: $showingRetranscribeAllConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Re-transcribe All", role: .destructive) {
+                    Task {
+                        await library.retranscribeAll(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Delete \(selectedIDs.count) selected recording(s)?",
+                isPresented: $showingDeleteSelectionConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Delete \(selectedIDs.count) Selected", role: .destructive) {
+                    Task {
+                        await library.deleteRecordings(ids: selectedIDs)
+                        selectedIDs.removeAll()
+                        isSelecting = false
+                    }
+                }
+            }
+        }
+    }
+
+    private func toggleSelection(_ id: UUID) {
+        if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+    }
+}
+
+/// Row shown while `LibraryView` is in Select mode. Kept as its own view (not
+/// inlined) so the checkbox's two ternaries don't blow up the enclosing
+/// closure's type-checking time.
+private struct SelectableRecordingRow: View {
+    let recording: LibraryRecording
+    let isSelected: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+            LibraryRecordingRow(recording: recording)
         }
     }
 }
@@ -327,7 +429,7 @@ struct PendantView: View {
                                     syncStatusText = imported > 0 ? "Synced \(imported) new recording(s)." : "No new recordings to sync."
                                 }
                                 isSyncingToLibrary = false
-                                await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryConfiguration: settings.autoSummarize ? settings.llmConfiguration : nil)
+                                await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
                             }
                         }.disabled(isSyncingToLibrary)
                         Button("Refresh Status") { client.requestDeviceStatus() }
@@ -367,26 +469,39 @@ struct PendantView: View {
 }
 
 struct TasksView: View {
+    @EnvironmentObject private var library: LibraryController
+
+    private var items: [ActionItem] {
+        library.recordings
+            .sorted { $0.startedAt > $1.startedAt }
+            .flatMap(\.actionItems)
+            .sorted { ($0.state == .completed ? 1 : 0) < ($1.state == .completed ? 1 : 0) }
+    }
+
     var body: some View {
-        List(SampleData.tasks) { task in
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: task.state == .completed ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(task.state == .completed ? Color.green : Color.secondary)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(task.text).strikethrough(task.state == .completed)
-                    HStack {
-                        if let owner = task.owner { Text(owner) }
-                        if let dueDate = task.dueDate { Text(dueDate, style: .date) }
-                    }.font(.caption).foregroundStyle(.secondary)
+        Group {
+            if items.isEmpty {
+                ContentUnavailableView("No action items yet", systemImage: "checklist", description: Text("Summarize a recording to extract action items."))
+            } else {
+                List(items) { task in
+                    HStack(alignment: .top, spacing: 12) {
+                        Button {
+                            Task { await library.toggle(task) }
+                        } label: {
+                            Image(systemName: task.state == .completed ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(task.state == .completed ? Color.green : Color.secondary)
+                        }.buttonStyle(.plain)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(task.text).strikethrough(task.state == .completed)
+                            if let owner = task.owner {
+                                Text(owner).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.padding(.vertical, 5)
                 }
-            }.padding(.vertical, 5)
+            }
         }
         .navigationTitle("Tasks")
-        .safeAreaInset(edge: .bottom) {
-            Text("Sample tasks only. Optional local or user-configured intelligence is not connected.")
-                .font(.caption).foregroundStyle(.secondary).padding(12)
-                .frame(maxWidth: .infinity).background(.bar)
-        }
     }
 }
 
@@ -398,18 +513,39 @@ struct SettingsView: View {
             Section("Local transcription") {
                 TextField("whisper.cpp executable", text: $settings.whisperExecutablePath)
                 TextField("Model file", text: $settings.whisperModelPath)
-                Text("A whisper.cpp executable and tiny English model ship with the app by default. Override with your own local build/model if you want a different language or accuracy tradeoff.")
+                Picker("Spoken language", selection: $settings.transcriptionLanguage) {
+                    ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
+                }
+                Button(settings.hasDownloadedMediumModel ? "Use medium model" : "Download medium model (~1.5 GB)") {
+                    Task { await settings.downloadMediumModel() }
+                }
+                .disabled(settings.isDownloadingModel)
+                Text("A whisper.cpp executable and a multilingual model (Swedish + English) ship with the app by default. Auto-detect looks at only the first 30 seconds, so a recording that switches languages partway through may need the override above. The bundled model occasionally mistranscribes noise/silence as gibberish text in an unrelated language; the larger medium model above makes that noticeably rarer, at the cost of a bigger download and slower transcription.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Optional text provider") {
-                TextField("OpenAI-compatible endpoint", text: $settings.llmEndpoint)
-                TextField("Model", text: $settings.llmModel)
-                SecureField("API key (Keychain)", text: $settings.providerKeyDraft)
-                Button("Save API Key in Keychain") { settings.saveProviderKey() }
-                Text("Only transcript text is sent. HTTP is allowed only for localhost; remote endpoints must use HTTPS. Redirects and Limitless hosts are blocked.")
-                    .font(.caption).foregroundStyle(.secondary)
+            Section("Summary provider") {
+                Picker("Provider", selection: $settings.summaryProviderKind) {
+                    ForEach(SummaryProviderKind.allCases) { kind in Text(kind.title).tag(kind) }
+                }
+                switch settings.summaryProviderKind {
+                case .httpEndpoint:
+                    TextField("OpenAI-compatible endpoint", text: $settings.llmEndpoint)
+                    TextField("Model", text: $settings.llmModel)
+                    SecureField("API key (Keychain)", text: $settings.providerKeyDraft)
+                    Button("Save API Key in Keychain") { settings.saveProviderKey() }
+                    Text("Only transcript text is sent. HTTP is allowed only for localhost; remote endpoints must use HTTPS. Redirects and Limitless hosts are blocked.")
+                        .font(.caption).foregroundStyle(.secondary)
+                case .claudeCLI:
+                    TextField("claude executable", text: $settings.claudeExecutablePath)
+                    Text(settings.claudeExecutablePath.isEmpty ? "Not found. Install the claude CLI or set the path above." : "Uses your logged-in Claude subscription via the claude CLI. Each summary counts against its rate limits.")
+                        .font(.caption).foregroundStyle(.secondary)
+                case .codexCLI:
+                    TextField("codex executable", text: $settings.codexExecutablePath)
+                    Text(settings.codexExecutablePath.isEmpty ? "Not found. Install the codex CLI or set the path above." : "Uses your logged-in ChatGPT/Codex subscription via the codex CLI. Each summary counts against its rate limits.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle("Auto-summarize after transcription", isOn: $settings.autoSummarize)
-                Text("Off by default. When on, every new recording's transcript is sent to the endpoint above as soon as it's transcribed.")
+                Text("When on, every new recording's transcript is sent to the provider above as soon as it's transcribed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Storage") {

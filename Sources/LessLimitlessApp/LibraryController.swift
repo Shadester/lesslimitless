@@ -10,6 +10,8 @@ final class LibraryController: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var activeRecordingID: UUID?
     @Published private(set) var transcribingID: UUID?
+    @Published private(set) var transcriptionQueueTotal: Int?
+    @Published private(set) var transcriptionQueueCompleted = 0
     private var isProcessingQueue = false
 
     private let rootURL: URL
@@ -55,6 +57,32 @@ final class LibraryController: ObservableObject {
         } catch {
             errorMessage = "Could not delete the recording"
         }
+    }
+
+    /// Bulk delete for the Library view's multi-select mode. Calls the store
+    /// directly instead of looping `delete(_:)`, so N deletions cost one
+    /// `reload()`/`@Published` update, not N.
+    // ponytail: still one library.json rewrite per item inside the store;
+    // fine at this size (26 KB). Batch it in LocalLibraryStore if libraries
+    // ever get large.
+    @discardableResult
+    func deleteRecordings(ids: Set<UUID>) async -> Int {
+        guard let store else { return 0 }
+        var count = 0
+        var failures = 0
+        for recording in recordings where ids.contains(recording.id) {
+            do {
+                try await store.delete(id: recording.id)
+                count += 1
+            } catch {
+                failures += 1
+            }
+        }
+        if failures > 0 {
+            errorMessage = "Could not delete \(failures) recording(s)"
+        }
+        await reload()
+        return count
     }
 
     func mediaURL(for recording: LibraryRecording) async -> URL? {
@@ -169,6 +197,7 @@ final class LibraryController: ObservableObject {
             }.value
             var completed = processing
             completed.transcriptSegments = result.segments
+            completed.language = result.language
             completed.processingState = .ready
             completed.updatedAt = Date()
             try await store.upsert(completed)
@@ -183,21 +212,38 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    func generateSummary(_ recording: LibraryRecording, configuration: OptionalLLMConfiguration) async {
+    func generateSummary(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         guard let store else { return }
-        let transcript = recording.transcriptSegments.map(\.text).joined(separator: " ")
+        let transcript = recording.transcriptSegments.map { segment in
+            segment.speaker.map { "\($0): \(segment.text)" } ?? segment.text
+        }.joined(separator: " ")
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             errorMessage = "Transcribe this recording before generating a summary"
             return
         }
         do {
-            let result = try await OptionalLLMProvider().generate(
-                LLMGenerationRequest(transcript: transcript, instruction: "Summarize the transcript. Include decisions and action items when present."),
-                configuration: configuration
-            )
-            let disposition = result.processedRemotely ? "sent to \(result.providerHost)" : "stayed on device"
+            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language)
             var updated = recording
-            updated.generatedArtifacts.append(LibraryGeneratedArtifact(kind: "summary (\(result.model)) · \(disposition)", text: result.text))
+            var artifactText = parsed.summary
+            if !parsed.decisions.isEmpty {
+                let decisionsHeading = recording.language == "sv" ? "Beslut" : "Decisions"
+                artifactText += "\n\n\(decisionsHeading):\n" + parsed.decisions.map { "- \($0)" }.joined(separator: "\n")
+            }
+            updated.generatedArtifacts.append(LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: artifactText))
+            // Re-summarizing (manual re-click, or after a re-transcribe) reruns this
+            // whole method, so a naive replace would reset every item back to .open.
+            // Carry over completion by matching normalized text against the previous
+            // action items rather than discarding state the user already set.
+            let previouslyCompleted = Set(
+                recording.actionItems.filter { $0.state == .completed }.map { Self.normalizedActionItemText($0.text) }
+            )
+            updated.actionItems = parsed.actionItems.map { item in
+                let state: ActionItemState = previouslyCompleted.contains(Self.normalizedActionItemText(item.text)) ? .completed : .open
+                return ActionItem(text: item.text, owner: item.owner, state: state, recordingID: recording.id)
+            }
+            if let title = parsed.title, updated.hasGeneratedTitle {
+                updated.title = String(title.prefix(80))
+            }
             updated.updatedAt = Date()
             try await store.upsert(updated)
             await reload()
@@ -211,18 +257,58 @@ final class LibraryController: ObservableObject {
     /// processes. Safe to call repeatedly: `transcribe(_:job:)` moves a record out of
     /// `.captured` before this loop would revisit it, and a second concurrent call is
     /// blocked by `isProcessingQueue`.
-    func processPendingTranscriptions(job: LocalTranscriptionJob?, summaryConfiguration: OptionalLLMConfiguration?) async {
+    func processPendingTranscriptions(job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue else { return }
         isProcessingQueue = true
-        defer { isProcessingQueue = false; transcribingID = nil }
+        transcriptionQueueTotal = recordings.count { $0.processingState == .captured && $0.mediaRelativePath != nil }
+        transcriptionQueueCompleted = 0
+        defer { isProcessingQueue = false; transcribingID = nil; transcriptionQueueTotal = nil }
 
         while let next = recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil }) {
             transcribingID = next.id
             await transcribe(next, job: job)
-            if let summaryConfiguration, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
-                await generateSummary(updated, configuration: summaryConfiguration)
+            if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
+                await generateSummary(updated, backend: summaryBackend)
             }
+            transcriptionQueueCompleted += 1
         }
+    }
+
+    /// Re-transcribes every recording with local media, regardless of its
+    /// current `processingState` — unlike `processPendingTranscriptions`,
+    /// which only picks up `.captured` ones. For rerunning the whole library
+    /// against a new model/language setting (e.g. the English-only-to-multilingual
+    /// model swap). Serial for the same reason as the queue above: one whisper
+    /// process at a time. Blocked by the same `isProcessingQueue` flag so it
+    /// can't run concurrently with the auto-transcribe queue.
+    func retranscribeAll(job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
+        guard let job, !isProcessingQueue else { return }
+        isProcessingQueue = true
+        let targets = recordings.filter { $0.mediaRelativePath != nil }
+        transcriptionQueueTotal = targets.count
+        transcriptionQueueCompleted = 0
+        defer { isProcessingQueue = false; transcribingID = nil; transcriptionQueueTotal = nil }
+
+        for recording in targets {
+            transcribingID = recording.id
+            await transcribe(recording, job: job)
+            if let summaryBackend, let updated = recordings.first(where: { $0.id == recording.id }), updated.processingState == .ready {
+                await generateSummary(updated, backend: summaryBackend)
+            }
+            transcriptionQueueCompleted += 1
+        }
+    }
+
+    func toggle(_ item: ActionItem) async {
+        guard let recordingID = item.recordingID,
+              var recording = recordings.first(where: { $0.id == recordingID }),
+              let index = recording.actionItems.firstIndex(where: { $0.id == item.id }) else { return }
+        recording.actionItems[index].state = item.state == .completed ? .open : .completed
+        await save(recording)
+    }
+
+    private static func normalizedActionItemText(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     /// Pendant clocks read ~0 for pages recorded before the device was ever paired/synced.

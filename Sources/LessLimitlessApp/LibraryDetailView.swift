@@ -21,6 +21,7 @@ struct LibraryDetailView: View {
                 header
                 DisclosureGroup("Details", isExpanded: $detailsExpanded) { detailsBody }
                 if let summary = latestSummary { summaryCard(summary) }
+                if !draft.actionItems.isEmpty { actionItemsCard }
                 transcriptBody
             }
             .padding()
@@ -31,7 +32,7 @@ struct LibraryDetailView: View {
             ToolbarItemGroup {
                 if isWorking { ProgressView().controlSize(.small) }
                 Button("Transcribe") { transcribe() }.disabled(settings.transcriptionJobTemplate == nil || isWorking)
-                Button("Summarize") { summarize() }.disabled(settings.llmConfiguration == nil || draft.transcriptSegments.isEmpty || isWorking)
+                Button("Summarize") { summarize() }.disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
                 Button("Save") { Task { await library.save(draft) } }
                 Button("Delete", role: .destructive) { Task { await library.delete(draft); dismiss() } }
             }
@@ -82,6 +83,30 @@ struct LibraryDetailView: View {
             Text("Summary").font(.headline)
             Text(summary.text).textSelection(.enabled)
             Text(summary.kind).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var actionItemsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Action items").font(.headline)
+            ForEach(draft.actionItems) { item in
+                HStack(alignment: .top, spacing: 10) {
+                    Button {
+                        Task { await library.toggle(item) }
+                    } label: {
+                        Image(systemName: item.state == .completed ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(item.state == .completed ? Color.green : Color.secondary)
+                    }.buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.text).strikethrough(item.state == .completed)
+                        if let owner = item.owner {
+                            Text(owner).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
         }
         .padding()
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
@@ -160,7 +185,7 @@ struct LibraryDetailView: View {
     }
 
     private func summarize() {
-        guard let configuration = settings.llmConfiguration else { return }
-        Task { await library.generateSummary(draft, configuration: configuration) }
+        guard let backend = settings.summaryBackend else { return }
+        Task { await library.generateSummary(draft, backend: backend) }
     }
 }

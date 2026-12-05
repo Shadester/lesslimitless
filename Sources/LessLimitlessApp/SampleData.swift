@@ -30,10 +30,4 @@ enum SampleData {
             tags: ["Research"]
         )
     ]
-
-    static let tasks: [ActionItem] = [
-        ActionItem(text: "Review the revised prototype", owner: "Me"),
-        ActionItem(text: "Share accessibility notes", owner: "Me", dueDate: Date().addingTimeInterval(86_400)),
-        ActionItem(text: "Confirm next research session", state: .completed)
-    ]
 }
