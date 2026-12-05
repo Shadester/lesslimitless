@@ -698,8 +698,9 @@ struct SettingsView: View {
                 }
                 DisclosureGroup("Advanced") {
                     VStack(alignment: .leading, spacing: 12) {
-                        PathField(label: "whisper.cpp executable", text: $settings.whisperExecutablePath)
-                        PathField(label: "Model file", text: $settings.whisperModelPath)
+                        FilePathField(label: "whisper.cpp executable", text: $settings.whisperExecutablePath,
+                                      kind: .executable, detected: settings.detectedExecutable(.whisper))
+                        FilePathField(label: "Model file", text: $settings.whisperModelPath, kind: .file, detected: nil)
                     }
                     .padding(.top, 6)
                 }
@@ -728,15 +729,11 @@ struct SettingsView: View {
                     SecureField("API key (Keychain)", text: $settings.providerKeyDraft)
                     Button("Save API Key in Keychain") { settings.saveProviderKey() }
                 case .claudeCLI:
-                    TextField("claude executable", text: $settings.claudeExecutablePath)
-                    if settings.claudeExecutablePath.isEmpty {
-                        Text("Not found. Install the claude CLI or set its path.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    FilePathField(label: "claude executable", text: $settings.claudeExecutablePath,
+                                  kind: .executable, detected: settings.detectedExecutable(.claude))
                 case .codexCLI:
-                    TextField("codex executable", text: $settings.codexExecutablePath)
-                    if settings.codexExecutablePath.isEmpty {
-                        Text("Not found. Install the codex CLI or set its path.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    FilePathField(label: "codex executable", text: $settings.codexExecutablePath,
+                                  kind: .executable, detected: settings.detectedExecutable(.codex))
                 }
                 Toggle("Auto-summarize after transcription", isOn: $settings.autoSummarize)
             }
@@ -771,20 +768,60 @@ struct SettingsView: View {
     }
 }
 
-/// A label above a full-width path field, so a long path has room and is clearly the field's value.
-private struct PathField: View {
+/// A path setting: a label, the path in a full-width field, a Choose… button that opens a file picker,
+/// and Use Detected when the app can find the file by itself. Says plainly when the file is not usable.
+private struct FilePathField: View {
+    enum Kind { case executable, file }
+
     let label: String
     @Binding var text: String
+    let kind: Kind
+    /// Where the app finds this file without being told, if it can.
+    let detected: String?
+
+    private var problem: String? {
+        let path = text.trimmingCharacters(in: .whitespaces)
+        if path.isEmpty { return detected == nil ? "Not set. Choose the file." : "Not set. Use the detected one, or choose the file." }
+        if !FileManager.default.fileExists(atPath: path) { return "No file at this path." }
+        if kind == .executable, !FileManager.default.isExecutableFile(atPath: path) { return "This file can't be run." }
+        return nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(.secondary)
-            TextField(label, text: $text)
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.callout, design: .monospaced))
-                .truncationMode(.head)
+            HStack(spacing: 8) {
+                TextField(label, text: $text)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.callout, design: .monospaced))
+                    .truncationMode(.head)
+                Button("Choose…") { choose() }
+            }
+            HStack(spacing: 8) {
+                if let problem {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                }
+                if let detected, detected != text {
+                    Button("Use Detected") { text = detected }
+                        .buttonStyle(.link).font(.caption)
+                        .help(detected)
+                }
+            }
         }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose \(label)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        // Tools usually live in hidden folders such as ~/.local/bin.
+        panel.showsHiddenFiles = true
+        let current = URL(fileURLWithPath: text)
+        panel.directoryURL = FileManager.default.fileExists(atPath: current.path) ? current.deletingLastPathComponent() : nil
+        if panel.runModal() == .OK, let url = panel.url { text = url.path }
     }
 }
 

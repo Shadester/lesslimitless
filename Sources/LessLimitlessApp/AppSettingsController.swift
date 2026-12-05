@@ -35,7 +35,12 @@ final class AppSettingsController: ObservableObject {
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
     @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
-    @Published var summaryProviderKind: SummaryProviderKind { didSet { defaults.set(summaryProviderKind.rawValue, forKey: Keys.summaryProviderKind) } }
+    @Published var summaryProviderKind: SummaryProviderKind {
+        didSet {
+            defaults.set(summaryProviderKind.rawValue, forKey: Keys.summaryProviderKind)
+            fillMissingCLIPath()
+        }
+    }
     @Published var claudeExecutablePath: String { didSet { defaults.set(claudeExecutablePath, forKey: Keys.claudeExecutable) } }
     @Published var codexExecutablePath: String { didSet { defaults.set(codexExecutablePath, forKey: Keys.codexExecutable) } }
     @Published var providerKeyDraft = ""
@@ -90,7 +95,32 @@ final class AppSettingsController: ObservableObject {
         let savedCodex = defaults.string(forKey: Keys.codexExecutable)
         codexExecutablePath = (savedCodex?.isEmpty == false ? savedCodex : nil) ?? Self.resolveExecutable("codex") ?? ""
         providerKeyDraft = Keychain.value(service: Keys.service, account: Keys.providerKeyAccount) ?? ""
+        fillMissingCLIPath()
     }
+
+    /// Choosing the Claude or Codex CLI picks its executable by itself when the saved path is missing or
+    /// no longer runs (it was moved or uninstalled). A path the user chose that still works is left alone.
+    private func fillMissingCLIPath() {
+        switch summaryProviderKind {
+        case .claudeCLI:
+            if !FileManager.default.isExecutableFile(atPath: claudeExecutablePath), let found = Self.resolveExecutable("claude") { claudeExecutablePath = found }
+        case .codexCLI:
+            if !FileManager.default.isExecutableFile(atPath: codexExecutablePath), let found = Self.resolveExecutable("codex") { codexExecutablePath = found }
+        case .httpEndpoint:
+            break
+        }
+    }
+
+    /// Where the Claude or Codex CLI, or the bundled whisper, is found without any setting: for "Use Detected".
+    func detectedExecutable(_ tool: DetectableTool) -> String? {
+        switch tool {
+        case .claude: Self.resolveExecutable("claude")
+        case .codex: Self.resolveExecutable("codex")
+        case .whisper: Self.bundledWhisperExecutablePath
+        }
+    }
+
+    enum DetectableTool { case claude, codex, whisper }
 
     func saveProviderKey() {
         do {
@@ -147,7 +177,8 @@ final class AppSettingsController: ObservableObject {
     private static func resolveExecutable(_ name: String) -> String? {
         let envPath = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         let searchDirectories = envPath.split(separator: ":").map(String.init)
-            + ["\(NSHomeDirectory())/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+            + ["\(NSHomeDirectory())/.local/bin", "\(NSHomeDirectory())/.claude/local", "\(NSHomeDirectory())/.npm-global/bin",
+               "\(NSHomeDirectory())/.bun/bin", "/opt/homebrew/bin", "/usr/local/bin"]
         return searchDirectories
             .map { "\($0)/\(name)" }
             .first { FileManager.default.isExecutableFile(atPath: $0) }
