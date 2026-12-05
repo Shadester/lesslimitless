@@ -13,7 +13,7 @@ final class MeetingSummarizerTests: XCTestCase {
     func testSystemPromptTellsModelToSayWhenTranscriptIsNotRealSpeech() {
         let prompt = MeetingSummarizer.systemPrompt(language: nil)
         XCTAssertTrue(prompt.contains("do not invent a topic"))
-        XCTAssertTrue(prompt.contains("leave \"decisions\" and \"actionItems\" empty"))
+        XCTAssertTrue(prompt.contains("leave the arrays empty"))
     }
 
     func testPromptAvoidsGuessingGenderAndPassesTheUsersNotes() async throws {
@@ -31,6 +31,40 @@ final class MeetingSummarizerTests: XCTestCase {
         let backend = CapturingSummaryBackend()
         _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hello", language: nil)
         XCTAssertTrue(backend.capturedSystem?.contains("same language as the transcript") ?? false)
+    }
+}
+
+extension MeetingSummarizerTests {
+    func testTranscriptTextHasOneTimestampedSpeakerLinePerSegment() {
+        let text = MeetingSummarizer.transcriptText([
+            TranscriptSegment(startTime: 5, endTime: 6, text: "Hej", speaker: "Speaker 1"),
+            TranscriptSegment(startTime: 65, endTime: 70, text: "Tjena")
+        ])
+        XCTAssertEqual(text, "[00:05] Speaker 1: Hej\n[01:05] Tjena")
+    }
+
+    func testChunksSplitOnLineBoundaries() {
+        XCTAssertEqual(MeetingSummarizer.chunks(of: "aaa\nbbb\nccc", limit: 7), ["aaa\nbbb", "ccc"])
+        XCTAssertEqual(MeetingSummarizer.chunks(of: "aaaaaaaaaa", limit: 4), ["aaaaaaaaaa"], "one long line stays whole")
+        XCTAssertEqual(MeetingSummarizer.chunks(of: "short", limit: 100), ["short"])
+    }
+
+    func testLongTranscriptIsSummarizedInPartsThenMerged() async throws {
+        let backend = CountingSummaryBackend()
+        let line = String(repeating: "x", count: 1_000)
+        let transcript = Array(repeating: line, count: 90).joined(separator: "\n") // 90k characters: three parts
+        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript)
+        XCTAssertEqual(backend.systems.count, 4, "three parts and one merge")
+        XCTAssertTrue(backend.systems.last?.contains("JSON summaries of consecutive parts") ?? false)
+        XCTAssertFalse(backend.systems.first?.contains("JSON summaries of consecutive parts") ?? true)
+    }
+}
+
+private final class CountingSummaryBackend: SummaryBackend, @unchecked Sendable {
+    private(set) var systems: [String] = []
+    func complete(system: String, transcript: String) async throws -> SummaryCompletion {
+        systems.append(system)
+        return SummaryCompletion(text: #"{"summary":"ok"}"#, disposition: "test")
     }
 }
 

@@ -491,9 +491,7 @@ final class LibraryController: ObservableObject {
 
     func generateSummary(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         guard let store else { return }
-        let transcript = recording.transcriptSegments.map { segment in
-            segment.speaker.map { "\($0): \(segment.text)" } ?? segment.text
-        }.joined(separator: " ")
+        let transcript = MeetingSummarizer.transcriptText(recording.transcriptSegments)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             errorMessage = "Transcribe this recording before generating a summary"
             return
@@ -501,15 +499,13 @@ final class LibraryController: ObservableObject {
         let activity = begin(.summarizing, recording: recording.id)
         defer { end(activity) }
         do {
-            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language, notes: recording.notes)
-            var artifactText = parsed.summary
-            if !parsed.decisions.isEmpty {
-                let decisionsHeading = recording.language == "sv" ? "Beslut" : "Decisions"
-                artifactText += "\n\n\(decisionsHeading):\n" + parsed.decisions.map { "- \($0)" }.joined(separator: "\n")
-            }
-            let artifact = LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: artifactText)
+            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language, notes: recording.notes, recordedOn: recording.startedAt)
+            let artifact = LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: parsed.summary)
             try await store.update(id: recording.id) { latest in
                 latest.generatedArtifacts.append(artifact)
+                latest.decisions = parsed.decisions
+                latest.openQuestions = parsed.openQuestions
+                latest.speakerNames.merge(parsed.speakers) { _, new in new }
                 // Re-summarizing (manual re-click, or after a re-transcribe) reruns this
                 // whole method, so a naive replace would reset every item back to .open.
                 // Carry over completion by matching normalized text against the previous
@@ -519,7 +515,7 @@ final class LibraryController: ObservableObject {
                 )
                 latest.actionItems = parsed.actionItems.map { item in
                     let state: ActionItemState = previouslyCompleted.contains(Self.normalizedActionItemText(item.text)) ? .completed : .open
-                    return ActionItem(text: item.text, owner: item.owner, state: state, recordingID: latest.id)
+                    return ActionItem(text: item.text, owner: item.owner, dueDate: item.dueDate, state: state, recordingID: latest.id)
                 }
                 if let title = parsed.title, latest.hasGeneratedTitle {
                     latest.title = String(title.prefix(80))

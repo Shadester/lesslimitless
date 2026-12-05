@@ -10,32 +10,87 @@ public struct MeetingSummarizer {
         self.backend = backend
     }
 
+    /// Longer transcripts are summarized in parts and the parts merged, so a long day of wear does not overflow a
+    /// small model's context.
+    static let maximumSinglePassCharacters = 40_000
+
     private static let basePrompt = """
-    You summarize meeting and conversation transcripts. Reply with only a JSON object, no prose, no markdown fence, matching exactly this shape:
-    {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null}]}
-    "title" is a short descriptive title for the recording. "summary" is a few sentences. "decisions" and "actionItems" are empty arrays when the transcript has none. "owner" is the speaker responsible for an action item, or null if unclear.
+    You summarize meeting and conversation transcripts. Each transcript line looks like "[mm:ss] Speaker 1: text" (the speaker part may be missing). Reply with only a JSON object, no prose, no markdown fence, matching exactly this shape:
+    {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null, "due": string or null}], "openQuestions": [string], "speakers": {"Speaker 1": string}}
+    "title" is a short descriptive title for the recording. "summary" is a few sentences.
+    "decisions" are things the speakers explicitly agreed or settled, not things only proposed or discussed. Say who decided when it is clear. "actionItems" are things someone committed to do or was asked to do; "text" says what, "owner" is who is responsible or null if unclear, "due" is a date as YYYY-MM-DD when one was stated or can be worked out from the recording date, else null. "openQuestions" are questions or issues raised and left unresolved.
+    "speakers" maps a speaker label to that person's real name, only when the transcript or the user's notes make the name clear; leave out any label you are unsure of. Use the name, not the label, in "owner".
+    Use empty arrays and an empty object when there is nothing to put in them. Never invent a decision, action item, name or date.
     Do not assume the gender of anyone speaking or mentioned unless the transcript says it; otherwise use neutral wording (in Swedish, "personen" or "den som talar" rather than "hon" or "han").
-    Speech-to-text often produces repeated filler, stock phrases, or sung lyrics from silence, noise, or music. If most of the transcript is like that rather than real speech, say so in one sentence in "summary", leave "decisions" and "actionItems" empty, and do not invent a topic or quote the filler.
+    Speech-to-text often produces repeated filler, stock phrases, or sung lyrics from silence, noise, or music. If most of the transcript is like that rather than real speech, say so in one sentence in "summary", leave the arrays empty, and do not invent a topic or quote the filler.
+    """
+
+    private static let mergeNote = """
+    The input is not a transcript. It is the JSON summaries of consecutive parts of one long recording, in order. Merge them into one summary of the whole recording in the same shape: join and deduplicate decisions, action items and open questions (drop an open question a later part resolved), and write one title and one summary.
     """
 
     /// `language` is the BCP-47-ish code whisper reported (e.g. "sv"), or nil
     /// for recordings transcribed before language tracking existed.
     /// `notes` are the user's own notes on the recording (who is speaking, spellings, corrections); they are
     /// taken as true where they disagree with a guess from the transcript.
-    static func systemPrompt(language: String?, notes: String? = nil) -> String {
+    /// `recordedOn` lets the model turn "next Friday" into a date.
+    static func systemPrompt(language: String?, notes: String? = nil, recordedOn: Date? = nil, merging: Bool = false) -> String {
+        let fields = "\"title\", \"summary\", \"decisions\", \"actionItems\", and \"openQuestions\""
         let directive = language
             .flatMap { Locale(identifier: "en").localizedString(forLanguageCode: $0) }
-            .map { "The transcript is in \($0). Write \"title\", \"summary\", \"decisions\", and \"actionItems\" in \($0)." }
-            ?? "Write \"title\", \"summary\", \"decisions\", and \"actionItems\" in the same language as the transcript."
+            .map { "The transcript is in \($0). Write \(fields) in \($0)." }
+            ?? "Write \(fields) in the same language as the transcript."
         var prompt = basePrompt + "\n" + directive
+        if let recordedOn {
+            prompt += "\nThe recording was made on \(recordedOn.formatted(.iso8601.year().month().day()))."
+        }
+        if merging { prompt += "\n" + mergeNote }
         if let notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             prompt += "\nThe user wrote these notes about the recording. Treat them as correct, and use them to settle who is speaking and how names are spelled:\n\"\"\"\n\(notes)\n\"\"\""
         }
         return prompt
     }
 
-    public func summarize(transcript: String, language: String? = nil, notes: String? = nil) async throws -> (summary: RecordingSummary, disposition: String) {
-        let completion = try await backend.complete(system: Self.systemPrompt(language: language, notes: notes), transcript: transcript)
-        return (RecordingSummary.parse(completion.text), completion.disposition)
+    /// One line per segment, "[mm:ss] Speaker 1: text", so the model can place decisions and owners.
+    public static func transcriptText(_ segments: [TranscriptSegment]) -> String {
+        segments.map { segment in
+            let seconds = Int(segment.startTime)
+            let stamp = String(format: "[%02d:%02d]", seconds / 60, seconds % 60)
+            return segment.speaker.map { "\(stamp) \($0): \(segment.text)" } ?? "\(stamp) \(segment.text)"
+        }.joined(separator: "\n")
+    }
+
+    /// Splits at line boundaries into pieces of at most `limit` characters (a single longer line stays whole).
+    static func chunks(of transcript: String, limit: Int) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for line in transcript.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !current.isEmpty, current.count + line.count + 1 > limit {
+                result.append(current)
+                current = ""
+            }
+            current += (current.isEmpty ? "" : "\n") + line
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    public func summarize(transcript: String, language: String? = nil, notes: String? = nil, recordedOn: Date? = nil) async throws -> (summary: RecordingSummary, disposition: String) {
+        let system = Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn)
+        let parts = Self.chunks(of: transcript, limit: Self.maximumSinglePassCharacters)
+        guard parts.count > 1 else {
+            let completion = try await backend.complete(system: system, transcript: transcript)
+            return (RecordingSummary.parse(completion.text), completion.disposition)
+        }
+        var partials: [String] = []
+        for (index, part) in parts.enumerated() {
+            let completion = try await backend.complete(system: system, transcript: part)
+            partials.append("Part \(index + 1) of \(parts.count):\n\(completion.text)")
+        }
+        let merged = try await backend.complete(
+            system: Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn, merging: true),
+            transcript: partials.joined(separator: "\n\n")
+        )
+        return (RecordingSummary.parse(merged.text), merged.disposition)
     }
 }

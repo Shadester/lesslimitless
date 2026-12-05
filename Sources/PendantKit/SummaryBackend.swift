@@ -204,7 +204,9 @@ public struct CLISummaryBackend: SummaryBackend {
     "title":{"type":"string"},
     "summary":{"type":"string"},
     "decisions":{"type":"array","items":{"type":"string"}},
-    "actionItems":{"type":"array","items":{"type":"object","required":["text"],"properties":{"text":{"type":"string"},"owner":{"type":["string","null"]}}}}
+    "actionItems":{"type":"array","items":{"type":"object","required":["text"],"properties":{"text":{"type":"string"},"owner":{"type":["string","null"]},"due":{"type":["string","null"]}}}},
+    "openQuestions":{"type":"array","items":{"type":"string"}},
+    "speakers":{"type":"object","additionalProperties":{"type":"string"}}
     }}
     """
 }

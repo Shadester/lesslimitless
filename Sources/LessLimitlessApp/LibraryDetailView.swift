@@ -51,7 +51,9 @@ struct LibraryDetailView: View {
                 if let activity { activityBanner(activity) }
                 if let summary = draft.latestSummary { summaryCard(summary) }
                 notesCard
+                if !draft.decisions.isEmpty { listCard("Decisions", draft.decisions) }
                 if !draft.actionItems.isEmpty { actionItemsCard }
+                if !draft.openQuestions.isEmpty { listCard("Open questions", draft.openQuestions) }
                 transcriptBody
             }
             .padding()
@@ -296,6 +298,18 @@ struct LibraryDetailView: View {
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private func listCard(_ title: String, _ items: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                Label { Text(item).textSelection(.enabled) } icon: { Image(systemName: "circle.fill").font(.system(size: 5)) }
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private var actionItemsCard: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Action items").font(.headline)
@@ -355,8 +369,9 @@ struct LibraryDetailView: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
-            Text(segment.text).textSelection(.enabled)
+            (segment.speaker.map { Text(draft.speakerName($0) + ": ").bold() } ?? Text("")) + Text(segment.text)
         }
+        .textSelection(.enabled)
         .padding(6)
         .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())

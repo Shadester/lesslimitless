@@ -10,6 +10,7 @@ public extension LibraryRecording {
         if !tags.isEmpty { meta.append(tags.map { "#\($0.replacingOccurrences(of: " ", with: "-"))" }.joined(separator: " ")) }
         lines += [meta.joined(separator: " · "), ""]
         if let summary = latestSummary { lines += ["## Summary", "", summary.text, ""] }
+        if !decisions.isEmpty { lines += ["## Decisions", ""] + decisions.map { "- \($0)" } + [""] }
         if !actionItems.isEmpty {
             lines += ["## Action items", ""]
             lines += actionItems.map { item in
@@ -17,10 +18,13 @@ public extension LibraryRecording {
             }
             lines.append("")
         }
+        if !openQuestions.isEmpty { lines += ["## Open questions", ""] + openQuestions.map { "- \($0)" } + [""] }
         if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lines += ["## Notes", "", notes, ""] }
         if !transcriptSegments.isEmpty {
             lines += ["## Transcript", ""]
-            lines += transcriptSegments.map { "**\(Self.clock($0.startTime))** \($0.text)" }
+            lines += transcriptSegments.map { segment in
+                "**\(Self.clock(segment.startTime))** " + (segment.speaker.map { "\(speakerName($0)): " } ?? "") + segment.text
+            }
             lines.append("")
         }
         return lines.joined(separator: "\n")

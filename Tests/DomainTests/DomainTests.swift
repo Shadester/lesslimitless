@@ -132,6 +132,20 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(summary.actionItems, [ParsedActionItem(text: "File the ticket", owner: "Alice"), ParsedActionItem(text: "Follow up with QA")])
     }
 
+    func testRecordingSummaryParsesDecisionsDueDatesQuestionsAndSpeakers() {
+        let parsed = RecordingSummary.parse(#"""
+        {"summary":"s","decisions":["Ship Friday"],
+         "actionItems":[{"text":"Send deck","owner":"Anna","due":"2026-12-11"},"Book room"],
+         "openQuestions":["Who pays?"],"speakers":{"Speaker 1":"Anna","Speaker 2":" "}}
+        """#)
+        XCTAssertEqual(parsed.decisions, ["Ship Friday"])
+        XCTAssertEqual(parsed.actionItems.map(\.owner), ["Anna", nil])
+        XCTAssertNotNil(parsed.actionItems[0].dueDate)
+        XCTAssertNil(parsed.actionItems[1].dueDate)
+        XCTAssertEqual(parsed.openQuestions, ["Who pays?"])
+        XCTAssertEqual(parsed.speakers, ["Speaker 1": "Anna"], "a blank name is dropped")
+    }
+
     func testRecordingSummaryParsesJSONWrappedInProseAndFence() {
         let raw = "Sure, here you go:\n```json\n{\"summary\": \"Quick sync.\"}\n```"
         let summary = RecordingSummary.parse(raw)

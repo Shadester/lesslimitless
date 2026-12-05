@@ -3,15 +3,27 @@ import Foundation
 public struct ParsedActionItem: Sendable, Hashable {
     public let text: String
     public let owner: String?
+    /// "YYYY-MM-DD" as the model wrote it, or nil.
+    public let due: String?
 
-    public init(text: String, owner: String? = nil) {
+    public init(text: String, owner: String? = nil, due: String? = nil) {
         self.text = text
         self.owner = owner
+        self.due = due
+    }
+
+    /// `due` as a date in the user's time zone; nil when absent or not a plain date.
+    public var dueDate: Date? {
+        guard let due else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        formatter.timeZone = .current
+        return formatter.date(from: due.trimmingCharacters(in: .whitespaces))
     }
 }
 
 extension ParsedActionItem: Decodable {
-    private enum CodingKeys: String, CodingKey { case text, owner }
+    private enum CodingKeys: String, CodingKey { case text, owner, due }
 
     public init(from decoder: Decoder) throws {
         if let single = try? decoder.singleValueContainer(), let text = try? single.decode(String.self) {
@@ -19,7 +31,11 @@ extension ParsedActionItem: Decodable {
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(text: try container.decode(String.self, forKey: .text), owner: try container.decodeIfPresent(String.self, forKey: .owner))
+        self.init(
+            text: try container.decode(String.self, forKey: .text),
+            owner: try container.decodeIfPresent(String.self, forKey: .owner),
+            due: try container.decodeIfPresent(String.self, forKey: .due)
+        )
     }
 }
 
@@ -32,12 +48,24 @@ public struct RecordingSummary: Sendable, Hashable {
     public var summary: String
     public var decisions: [String]
     public var actionItems: [ParsedActionItem]
+    public var openQuestions: [String]
+    /// Who the model thinks each diarized label is, e.g. ["Speaker 1": "Anna"]. Only names it found in the transcript or notes.
+    public var speakers: [String: String]
 
-    public init(title: String? = nil, summary: String, decisions: [String] = [], actionItems: [ParsedActionItem] = []) {
+    public init(
+        title: String? = nil,
+        summary: String,
+        decisions: [String] = [],
+        actionItems: [ParsedActionItem] = [],
+        openQuestions: [String] = [],
+        speakers: [String: String] = [:]
+    ) {
         self.title = title
         self.summary = summary
         self.decisions = decisions
         self.actionItems = actionItems
+        self.openQuestions = openQuestions
+        self.speakers = speakers
     }
 
     public static func parse(_ raw: String) -> RecordingSummary {
@@ -54,7 +82,9 @@ public struct RecordingSummary: Sendable, Hashable {
             title: (title?.isEmpty ?? true) ? nil : title,
             summary: summaryText,
             decisions: dto.decisions ?? [],
-            actionItems: dto.actionItems ?? []
+            actionItems: dto.actionItems ?? [],
+            openQuestions: dto.openQuestions ?? [],
+            speakers: (dto.speakers ?? [:]).filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }
         )
     }
 
@@ -70,5 +100,7 @@ public struct RecordingSummary: Sendable, Hashable {
         let summary: String?
         let decisions: [String]?
         let actionItems: [ParsedActionItem]?
+        let openQuestions: [String]?
+        let speakers: [String: String]?
     }
 }

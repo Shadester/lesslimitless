@@ -47,6 +47,11 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var englishSegments: [TranscriptSegment]
     public var generatedArtifacts: [LibraryGeneratedArtifact]
     public var actionItems: [ActionItem]
+    /// What was agreed and what was left open, from the latest summary. Kept apart from the summary text so they show as lists.
+    public var decisions: [String]
+    public var openQuestions: [String]
+    /// Real names for diarized labels, e.g. ["Speaker 1": "Anna"], as far as the summary could tell.
+    public var speakerNames: [String: String]
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
     /// "en"), whether auto-detected or forced. Nil until transcribed.
     public var language: String?
@@ -73,6 +78,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         englishSegments: [TranscriptSegment] = [],
         generatedArtifacts: [LibraryGeneratedArtifact] = [],
         actionItems: [ActionItem] = [],
+        decisions: [String] = [],
+        openQuestions: [String] = [],
+        speakerNames: [String: String] = [:],
         language: String? = nil,
         pendantEncounterKey: String? = nil
     ) {
@@ -91,13 +99,16 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.englishSegments = englishSegments
         self.generatedArtifacts = generatedArtifacts
         self.actionItems = actionItems
+        self.decisions = decisions
+        self.openQuestions = openQuestions
+        self.speakerNames = speakerNames
         self.language = language
         self.pendantEncounterKey = pendantEncounterKey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -122,6 +133,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             englishSegments: try values.decodeIfPresent([TranscriptSegment].self, forKey: .englishSegments) ?? [],
             generatedArtifacts: try values.decode([LibraryGeneratedArtifact].self, forKey: .generatedArtifacts),
             actionItems: try values.decodeIfPresent([ActionItem].self, forKey: .actionItems) ?? [],
+            decisions: try values.decodeIfPresent([String].self, forKey: .decisions) ?? [],
+            openQuestions: try values.decodeIfPresent([String].self, forKey: .openQuestions) ?? [],
+            speakerNames: try values.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:],
             language: try values.decodeIfPresent(String.self, forKey: .language),
             pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey)
         )
@@ -135,6 +149,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         guard let endedAt else { return nil }
         return max(0, endedAt.timeIntervalSince(startedAt))
     }
+
+    /// The name to show for a diarized label: the real name when the summary found one.
+    public func speakerName(_ label: String) -> String { speakerNames[label] ?? label }
 
     /// The most recent generated summary, if any.
     public var latestSummary: LibraryGeneratedArtifact? {
