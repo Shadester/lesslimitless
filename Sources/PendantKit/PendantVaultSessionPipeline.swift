@@ -136,22 +136,26 @@ public struct PendantVaultSessionPipelineReport: Equatable, Sendable {
 public struct PendantVaultSessionPipeline {
     private let ledger: PendantPageLedger
     private let parser: FlashPageParser
+    private let assembler: PendantSessionAssembler
 
-    public init(ledger: PendantPageLedger, parser: FlashPageParser) {
+    /// `assembler` carries the encounter gap: the silence after which the next page
+    /// starts a new recording.
+    public init(ledger: PendantPageLedger, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler()) {
         self.ledger = ledger
         self.parser = parser
+        self.assembler = assembler
     }
 
     public init(ledger: PendantPageLedger) throws {
         self.init(ledger: ledger, parser: try FlashPageParser())
     }
 
-    public init(vaultRootURL: URL, parser: FlashPageParser) throws {
-        self.init(ledger: try PendantPageLedger(rootURL: vaultRootURL), parser: parser)
+    public init(vaultRootURL: URL, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler()) throws {
+        self.init(ledger: try PendantPageLedger(rootURL: vaultRootURL), parser: parser, assembler: assembler)
     }
 
-    public init(vaultRootURL: URL) throws {
-        try self.init(vaultRootURL: vaultRootURL, parser: FlashPageParser())
+    public init(vaultRootURL: URL, assembler: PendantSessionAssembler = PendantSessionAssembler()) throws {
+        try self.init(vaultRootURL: vaultRootURL, parser: FlashPageParser(), assembler: assembler)
     }
 
     /// Builds archives below the caller-owned root. Failed ledger records are reported and excluded;
@@ -266,7 +270,7 @@ public struct PendantVaultSessionPipeline {
             failures.append(contentsOf: quarantined.map { .quarantinedIncompleteRecording($0.identity) })
         }
 
-        let assembly = PendantSessionAssembler().assemble(loaded)
+        let assembly = assembler.assemble(loaded)
         return LoadedPages(pages: loaded, failures: failures, assembly: assembly)
     }
 

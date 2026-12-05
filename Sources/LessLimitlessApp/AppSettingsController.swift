@@ -24,6 +24,8 @@ final class AppSettingsController: ObservableObject {
     @Published var whisperExecutablePath: String { didSet { defaults.set(whisperExecutablePath, forKey: Keys.whisperExecutable) } }
     @Published var whisperModelPath: String { didSet { defaults.set(whisperModelPath, forKey: Keys.whisperModel) } }
     @Published var transcriptionLanguage: TranscriptionLanguage { didSet { defaults.set(transcriptionLanguage.rawValue, forKey: Keys.transcriptionLanguage) } }
+    /// Minutes of silence after which the next pendant audio starts a new recording.
+    @Published var encounterGapMinutes: Double { didSet { defaults.set(encounterGapMinutes, forKey: Keys.encounterGapMinutes) } }
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
     @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
@@ -40,6 +42,7 @@ final class AppSettingsController: ObservableObject {
         static let whisperExecutable = "LessLimitless.whisperExecutable"
         static let whisperModel = "LessLimitless.whisperModel"
         static let transcriptionLanguage = "LessLimitless.transcriptionLanguage"
+        static let encounterGapMinutes = "LessLimitless.encounterGapMinutes"
         static let llmEndpoint = "LessLimitless.llmEndpoint"
         static let llmModel = "LessLimitless.llmModel"
         static let autoSummarize = "LessLimitless.autoSummarize"
@@ -60,6 +63,8 @@ final class AppSettingsController: ObservableObject {
             .flatMap { FileManager.default.isReadableFile(atPath: $0) ? $0 : nil }
         whisperModelPath = savedModel ?? Self.modelStore.bestInstalled().map { Self.modelStore.url(for: $0).path } ?? ""
         transcriptionLanguage = defaults.string(forKey: Keys.transcriptionLanguage).flatMap(TranscriptionLanguage.init) ?? .auto
+        let savedGap = defaults.double(forKey: Keys.encounterGapMinutes)
+        encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
         llmEndpoint = defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions"
         llmModel = defaults.string(forKey: Keys.llmModel) ?? ""
         // Summaries now also produce a title and a todo list, and no recording
@@ -83,6 +88,8 @@ final class AppSettingsController: ObservableObject {
             statusMessage = "Could not save provider key"
         }
     }
+    var encounterGapMilliseconds: UInt64 { UInt64(encounterGapMinutes * 60_000) }
+
     var llmConfiguration: OptionalLLMConfiguration? {
         guard let endpoint = URL(string: llmEndpoint), !llmModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return OptionalLLMConfiguration(endpoint: endpoint, model: llmModel, apiKey: providerKeyDraft.isEmpty ? nil : providerKeyDraft)

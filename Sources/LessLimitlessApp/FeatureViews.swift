@@ -485,7 +485,7 @@ struct PendantView: View {
     /// Decodes the vault's pages into Library recordings, then queues transcription.
     private func importToLibrary() async {
         syncStatusText = "Importing recordings…"
-        let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant")
+        let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant", encounterGapMilliseconds: settings.encounterGapMilliseconds)
         if let error = library.errorMessage {
             syncStatusText = error
         } else {
@@ -633,6 +633,17 @@ struct SettingsView: View {
                 }
                 WhisperModelPicker()
                 Text("The whisper.cpp engine ships with the app; models (multilingual, Swedish + English) are downloaded on demand. Auto-detect looks at only the first 30 seconds, so a recording that switches languages partway through may need the override above. Smaller models occasionally mistranscribe noise/silence as gibberish text in an unrelated language; larger ones make that rarer, at the cost of a bigger download and slower transcription.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Pendant") {
+                Picker("Start a new recording after", selection: $settings.encounterGapMinutes) {
+                    Text("30 seconds of silence").tag(0.5)
+                    Text("1 minute").tag(1.0)
+                    Text("2 minutes (default)").tag(2.0)
+                    Text("5 minutes").tag(5.0)
+                    Text("10 minutes").tag(10.0)
+                }
+                Text("The pendant stores only speech, so it cannot tell turning it off from a quiet stretch. A pause at least this long between speech starts a new recording; a shorter one keeps it in the same recording. Applies the next time you sync. Too short a value splits conversations at natural pauses.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Summary provider") {

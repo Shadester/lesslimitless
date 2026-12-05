@@ -94,14 +94,17 @@ final class LibraryController: ObservableObject {
     /// and registers ones not already in the library. Safe to call repeatedly:
     /// sessions already present (matched by their derived archive path) are skipped.
     @discardableResult
-    func syncPendant(deviceName: String) async -> Int {
+    func syncPendant(deviceName: String, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
         guard let store else { return 0 }
         let vaultRootURL = rootURL.appendingPathComponent("RawPageVault", isDirectory: true)
         let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
         let report: PendantLibrarySyncReport
         do {
             report = try await Task.detached(priority: .utility) {
-                let pipeline = try PendantVaultSessionPipeline(vaultRootURL: vaultRootURL)
+                let pipeline = try PendantVaultSessionPipeline(
+                    vaultRootURL: vaultRootURL,
+                    assembler: PendantSessionAssembler(encounterGapMilliseconds: encounterGapMilliseconds)
+                )
                 return try pipeline.exportToLibrary(wavRootURL: wavRootURL)
             }.value
         } catch {
