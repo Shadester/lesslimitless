@@ -128,6 +128,10 @@ ln -s "$PWD/skills/lesslimitless" ~/.claude/skills/lesslimitless
 
 Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`. Run `lesslimitless help` for the details. The app and the CLI can run at the same time; the app refreshes when the CLI changes something.
 
+## Pendant hardware
+
+Light colors, how to reset the pendant, and how to pair it: [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWARE.md).
+
 ## Architecture
 
 ```text
