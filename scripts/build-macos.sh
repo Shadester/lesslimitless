@@ -16,8 +16,14 @@ MAKE_DMG=0
 NOTARIZE=0
 RUN_TESTS=0
 SKIP_WHISPER=0
-WHISPER_MODEL_URL="${WHISPER_MODEL_URL:-https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin}"
-WHISPER_MODEL_NAME="ggml-base.en.bin"
+# SHA256 of the blob at the default WHISPER_MODEL_URL below. Only checked when
+# WHISPER_MODEL_URL is left at its default; overriding it for a different
+# model skips the check rather than failing on an expected mismatch.
+WHISPER_MODEL_URL_OVERRIDDEN=0
+[[ -n "${WHISPER_MODEL_URL:-}" ]] && WHISPER_MODEL_URL_OVERRIDDEN=1
+WHISPER_MODEL_URL="${WHISPER_MODEL_URL:-https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin}"
+WHISPER_MODEL_NAME="ggml-small.bin"
+WHISPER_MODEL_SHA256="1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
 
 usage() {
   cat <<'EOF'
@@ -154,6 +160,14 @@ if (( ! SKIP_WHISPER )); then
   if [[ ! -s "$MODEL_CACHE/$WHISPER_MODEL_NAME" ]]; then
     echo "Downloading $WHISPER_MODEL_NAME..."
     curl -fL --progress-bar -o "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp" "$WHISPER_MODEL_URL"
+    if [[ "$WHISPER_MODEL_URL_OVERRIDDEN" -eq 0 ]]; then
+      ACTUAL_SHA256="$(shasum -a 256 "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp" | awk '{print $1}')"
+      if [[ "$ACTUAL_SHA256" != "$WHISPER_MODEL_SHA256" ]]; then
+        rm -f "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp"
+        echo "error: $WHISPER_MODEL_NAME failed checksum verification (expected $WHISPER_MODEL_SHA256, got $ACTUAL_SHA256)" >&2
+        exit 1
+      fi
+    fi
     mv "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp" "$MODEL_CACHE/$WHISPER_MODEL_NAME"
   fi
   cp "$MODEL_CACHE/$WHISPER_MODEL_NAME" "$CONTENTS/Resources/models/$WHISPER_MODEL_NAME"
