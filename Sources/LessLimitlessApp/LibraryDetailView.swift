@@ -18,9 +18,6 @@ struct LibraryDetailView: View {
     @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
     @State private var cutNotice: String?
-    /// The speaker label being renamed, and the name typed so far.
-    @State private var renamingSpeaker: String?
-    @State private var speakerNameDraft = ""
     @StateObject private var playback = LibraryPlaybackController()
 
     private var activity: Activity? { library.activity(for: draft.id) }
@@ -52,6 +49,7 @@ struct LibraryDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 if let activity { activityBanner(activity) }
+                if !speakerLabels.isEmpty { speakersCard }
                 if let summary = draft.latestSummary { summaryCard(summary) }
                 notesCard
                 if !draft.decisions.isEmpty { listCard("Decisions", draft.decisions) }
@@ -139,19 +137,6 @@ struct LibraryDetailView: View {
                     showEnglish = true
                 }
             }
-        }
-        .alert(
-            "Rename \(renamingSpeaker ?? "speaker")",
-            isPresented: Binding(get: { renamingSpeaker != nil }, set: { if !$0 { renamingSpeaker = nil } })
-        ) {
-            TextField("Name", text: $speakerNameDraft)
-            Button("Rename") {
-                guard let label = renamingSpeaker else { return }
-                Task { await library.renameSpeaker(of: draft.id, label: label, to: speakerNameDraft) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Applies to every line from this speaker. Leave it empty to go back to the label. Summarize Again uses the names.")
         }
         .sheet(isPresented: $showingSuggestions) {
             if let backend = settings.summaryBackend {
@@ -314,6 +299,35 @@ struct LibraryDetailView: View {
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    /// The diarized labels in the transcript, in order of first appearance.
+    private var speakerLabels: [String] {
+        var seen = Set<String>()
+        return draft.transcriptSegments.compactMap(\.speaker).filter { seen.insert($0).inserted }
+    }
+
+    private var speakersCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Speakers").font(.headline)
+            ForEach(speakerLabels, id: \.self) { label in
+                let lines = draft.transcriptSegments.filter { $0.speaker == label }
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(label).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+                    SpeakerNameField(name: draft.speakerNames[label] ?? "") { name in
+                        Task { await library.renameSpeaker(of: draft.id, label: label, to: name) }
+                    }
+                    .frame(width: 180)
+                    Text("\(lines.count) lines · “\(lines.first?.text.trimmingCharacters(in: .whitespaces) ?? "")”")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Text("Names show on every line from that speaker, and Summarize Again uses them.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private func listCard(_ title: String, _ items: [String]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.headline)
@@ -393,12 +407,6 @@ struct LibraryDetailView: View {
         .contentShape(Rectangle())
         .onTapGesture { playback.seek(to: segment.startTime) }
         .contextMenu {
-            if let label = segment.speaker {
-                Button("Rename \(draft.speakerName(label))…") {
-                    speakerNameDraft = draft.speakerNames[label] ?? ""
-                    renamingSpeaker = label
-                }
-            }
             if cutBlocker == nil {
                 Button("Start a New Conversation Here") { runCuts([ConversationCutRequest(time: segment.startTime, title: nil)]) }
                     .disabled(isWorking)
@@ -519,5 +527,33 @@ struct LibraryDetailView: View {
     private func runSummary() {
         guard let backend = settings.summaryBackend else { return }
         Task { await library.generateSummary(draft, backend: backend) }
+    }
+}
+
+/// A name field that saves when you press Return or click away, and follows the stored name when it changes elsewhere.
+private struct SpeakerNameField: View {
+    let name: String
+    let save: (String) -> Void
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(name: String, save: @escaping (String) -> Void) {
+        self.name = name
+        self.save = save
+        _text = State(initialValue: name)
+    }
+
+    var body: some View {
+        TextField("Name", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            .onSubmit(commit)
+            .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+            .onChange(of: name) { _, stored in if !focused { text = stored } }
+    }
+
+    private func commit() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != name { save(trimmed) }
     }
 }
