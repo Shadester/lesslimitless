@@ -462,6 +462,8 @@ struct PendantView: View {
                     Text(syncStatusText).font(.caption).foregroundStyle(.secondary)
                 }
 
+                PendantHelp()
+
                 Text(client.pageVaultError ?? "Storage pages are written atomically to the local vault before any future decoding. This app still never acknowledges or erases pendant data.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -651,6 +653,44 @@ struct WhisperModelPicker: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Pendant hardware tips. From Limitless's help pages and community guides, not
+/// tested on every firmware: the app is read-only and cannot control the pendant.
+private struct PendantHelp: View {
+    var body: some View {
+        DisclosureGroup("Pendant help") {
+            VStack(alignment: .leading, spacing: 14) {
+                helpBlock("Pair with a different device", """
+                    A pendant keeps one pairing. In the old Limitless app choose Forget This Device, then remove the pendant under System Settings > Bluetooth on this Mac and connect again. If the old device is gone, reset the pendant (below).
+                    """)
+                helpBlock("Reset the pendant", """
+                    Press the button once and release, then press again and hold. Purple means it is resetting; blue means it is ready to pair. Reset it after syncing: a reset may erase recordings that have not been synced. A solid red light means the presses were too slow: hold the button until the red light goes out, then try again faster.
+                    """)
+                helpBlock("Light colors", """
+                    Blue: ready to pair. Purple: resetting. Solid red: recovery mode (hold the button until it goes out). Blinking red is an error: 3 blinks recording is restarting, 4 temperature out of range, 10 out of memory; slow pulsing red means a microphone failed to start.
+                    """)
+                helpBlock("Start or stop listening", """
+                    This app only reads the pendant's stored recordings. It cannot start, pause or erase them. Use the pendant itself; Limitless's guides explain the button and light behavior for your model.
+                    """)
+                HStack(spacing: 16) {
+                    Link("Light colors", destination: URL(string: "https://help.limitless.ai/en/articles/10542073-what-do-the-different-pendant-led-light-colors-mean")!)
+                    Link("Pendant FAQ", destination: URL(string: "https://help.limitless.ai/en/articles/9124757-pendant-faq")!)
+                }
+                .font(.caption)
+            }
+            .padding(.top, 8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func helpBlock(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).fontWeight(.medium)
+            Text(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " "))
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
