@@ -20,7 +20,6 @@ final class WhisperModelStoreTests: XCTestCase {
         try touch(store.url(for: .small))
         XCTAssertEqual(store.bestInstalled(), .small)
         try touch(store.url(for: .large))
-        try touch(store.url(for: .medium))
         XCTAssertEqual(store.bestInstalled(), .large)
     }
 

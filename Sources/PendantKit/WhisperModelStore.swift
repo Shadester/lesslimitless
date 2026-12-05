@@ -7,7 +7,7 @@ import FoundationNetworking
 /// The whisper.cpp models the app can download. The binary ships inside the
 /// app; models are fetched on demand so the download stays small.
 public enum WhisperModel: String, CaseIterable, Identifiable, Sendable {
-    case small, medium, large
+    case small, large
 
     public var id: Self { self }
     /// `large` is large-v3-turbo: near large-v3 quality at half the size.
@@ -16,15 +16,13 @@ public enum WhisperModel: String, CaseIterable, Identifiable, Sendable {
     public var summary: String {
         switch self {
         case .small: "Fastest. Good for clear speech; more mistakes on noise and quiet audio."
-        case .medium: "Noticeably more accurate, slower."
-        case .large: "Best accuracy (v3 turbo), slowest and largest."
+        case .large: "Most accurate and rarely hallucinates on noise (v3 turbo). Slower, bigger download."
         }
     }
     public var url: URL { URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(fileName)")! }
     public var sizeLabel: String {
         switch self {
         case .small: "~466 MB"
-        case .medium: "~1.5 GB"
         case .large: "~1.6 GB"
         }
     }
@@ -36,7 +34,6 @@ public enum WhisperModel: String, CaseIterable, Identifiable, Sendable {
     public var sha256: String {
         switch self {
         case .small: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
-        case .medium: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208"
         case .large: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
         }
     }
