@@ -65,6 +65,7 @@ public final class PendantClient: NSObject, ObservableObject {
     private var controlCharacteristic: CBCharacteristic?
     private var dataCharacteristic: CBCharacteristic?
     private var batteryCharacteristic: CBCharacteristic?
+    private var syncGate = PendantSyncGate()
     private var dataNotificationsReady = false
     private var bootstrapSent = false
     private var bootstrapWriteSucceeded = false
@@ -215,10 +216,19 @@ public final class PendantClient: NSObject, ObservableObject {
         ackTracker = StoredPageAckTracker()
         syncPagesReceived = 0
         syncPagesNew = 0
+        syncGate = PendantSyncGate()
+        let started = Date()
         requestDeviceStatus()
         requestStoredPages()
         restartIdleDetection()
-        while !isSyncIdle, state == .ready, !Task.isCancelled {
+        // A listening pendant keeps sending, so quiet alone may never come: also stop once everything it
+        // held at the start has arrived, or after a hard time limit. Pages written meanwhile stay in the
+        // vault and are imported by the next sync.
+        while state == .ready, !Task.isCancelled {
+            if let done = syncGate.finish(pagesReceived: syncPagesReceived, elapsed: Date().timeIntervalSince(started), isIdle: isSyncIdle) {
+                if done == .timedOut { lastEvent = "Stopped reading after a long time; the rest will come with the next sync" }
+                break
+            }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }
@@ -561,11 +571,15 @@ extension PendantClient: CBPeripheralDelegate {
                 guard let payload = try await currentReassembler.receive(fragment) else { return }
                 guard self.isCurrent(peripheral), self.reassembler === currentReassembler else { return }
                 self.lastPayloadByteCount = payload.count
-                if let status = PendantDeviceStatusParser.decode(from: payload) { self.deviceStatus = status }
-                self.restartIdleDetection()
+                if let status = PendantDeviceStatusParser.decode(from: payload) {
+                    self.deviceStatus = status
+                    self.syncGate.noteStatus(usedPages: status.usedPages)
+                }
                 do {
                     if let ingestor = self.pageIngestor,
                        let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
+                        // Only a page counts as the pendant still sending; status messages arrive all the time.
+                        self.restartIdleDetection()
                         self.storedPageCount = await ingestor.recordCount()
                         self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex)
                         self.syncPagesReceived += 1
@@ -580,6 +594,7 @@ extension PendantClient: CBPeripheralDelegate {
                     // Several unrelated failures land here (a page the pendant flagged as bad,
                     // a missing field, a disk error); say which, and how many, instead of
                     // blaming local storage for all of them.
+                    self.restartIdleDetection()
                     self.pageStoreFailureCount += 1
                     self.ackTracker.recordFailure()
                     self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
