@@ -189,22 +189,22 @@ final class DomainTests: XCTestCase {
     func testPendantEncounterMatchesByKeyBeforeAnythingElse() {
         let other = pendantRecording(key: "b", start: 100, end: 200)
         let target = pendantRecording(key: "a", start: 999, end: 1000)
-        XCTAssertEqual([other, target].recordingForPendantEncounter(key: "a", startedAt: nil)?.id, target.id)
+        XCTAssertEqual([other, target].recordingForPendantEncounter(keys: ["a"], startedAt: nil)?.id, target.id)
     }
 
     func testLegacyRecordingsMatchByStartTimeAndTheLongestWins() {
         let short = pendantRecording(start: 100, end: 340)
         let long = pendantRecording(start: 100, end: 2_000)
         let elsewhere = pendantRecording(start: 5_000, end: 6_000)
-        let match = [short, long, elsewhere].recordingForPendantEncounter(key: "new", startedAt: Date(timeIntervalSince1970: 100))
+        let match = [short, long, elsewhere].recordingForPendantEncounter(keys: ["new"], startedAt: Date(timeIntervalSince1970: 100))
         XCTAssertEqual(match?.id, long.id)
     }
 
     func testNoMatchWithoutPlausibleStartOrForNonPendantRecordings() {
         let legacy = pendantRecording(start: 100, end: 200)
         let mac = pendantRecording(start: 100, end: 200, source: .systemAudio)
-        XCTAssertNil([legacy].recordingForPendantEncounter(key: "new", startedAt: nil))
-        XCTAssertNil([mac].recordingForPendantEncounter(key: "new", startedAt: Date(timeIntervalSince1970: 100)))
+        XCTAssertNil([legacy].recordingForPendantEncounter(keys: ["new"], startedAt: nil))
+        XCTAssertNil([mac].recordingForPendantEncounter(keys: ["new"], startedAt: Date(timeIntervalSince1970: 100)))
     }
 
     func testRecordingsSavedBeforeEncounterKeysStillDecode() throws {

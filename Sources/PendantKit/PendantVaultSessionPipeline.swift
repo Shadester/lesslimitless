@@ -61,6 +61,8 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
     /// Identifies the encounter across syncs; unlike `archiveID` it does not change
     /// when later pages extend the encounter.
     public let encounterKey: String
+    /// Keys of every page in the encounter; a recording imported earlier matches if its key is among them.
+    public let pageKeys: Set<String>
     public let export: DecodedSessionExport
     public let earliestTimestampMilliseconds: UInt64?
     public let latestTimestampMilliseconds: UInt64?
@@ -69,6 +71,7 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         manifestIndex: Int,
         archiveID: String,
         encounterKey: String,
+        pageKeys: Set<String>,
         export: DecodedSessionExport,
         earliestTimestampMilliseconds: UInt64?,
         latestTimestampMilliseconds: UInt64?
@@ -76,6 +79,7 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         self.manifestIndex = manifestIndex
         self.archiveID = archiveID
         self.encounterKey = encounterKey
+        self.pageKeys = pageKeys
         self.export = export
         self.earliestTimestampMilliseconds = earliestTimestampMilliseconds
         self.latestTimestampMilliseconds = latestTimestampMilliseconds
@@ -193,7 +197,7 @@ public struct PendantVaultSessionPipeline {
         var failed: [PendantFailedExport] = []
         for session in loaded.assembly.sessions {
             // Encounters the user deleted must not be decoded again from pages the pendant re-sent.
-            if skippingEncounterKeys.contains(Self.encounterKey(for: session)) { continue }
+            if !skippingEncounterKeys.isDisjoint(with: Self.pageKeys(for: session)) { continue }
             let archiveID = try Self.archiveID(for: session, ledger: ledger)
             do {
                 let export = try exporter.export(session, sessionID: archiveID)
@@ -202,6 +206,7 @@ public struct PendantVaultSessionPipeline {
                     manifestIndex: session.index,
                     archiveID: archiveID,
                     encounterKey: Self.encounterKey(for: session),
+                    pageKeys: Self.pageKeys(for: session),
                     export: export,
                     earliestTimestampMilliseconds: timestamps.min(),
                     latestTimestampMilliseconds: timestamps.max()
@@ -298,17 +303,25 @@ public struct PendantVaultSessionPipeline {
     /// user-approved deletion; see `PendantPageLedger.remove`. Returns the pages removed.
     @discardableResult
     public func removePages(forEncounterKey key: String) throws -> Int {
-        guard let session = loadAndAssemble().assembly.sessions.first(where: { Self.encounterKey(for: $0) == key }) else { return 0 }
+        guard let session = loadAndAssemble().assembly.sessions.first(where: { Self.pageKeys(for: $0).contains(key) }) else { return 0 }
         return try ledger.remove(session.contributions.map(\.identity))
     }
 
-    /// The encounter's first page never changes as later pages are appended, so it names
-    /// the encounter across syncs (the archive ID hashes every page and cannot).
-    static func encounterKey(for session: PendantSessionManifest) -> String {
-        let identity = session.contributions.first?.identity
-        let source = identity.map { "\($0.deviceID)\u{1F}\($0.sessionID)\u{1F}\($0.runID)\u{1F}\($0.sequence)\u{1F}\($0.pageIndex)" } ?? "empty-\(session.index)"
+    /// Names one page. An encounter is recognised across syncs by any of its page keys, so
+    /// pages that turn up later, even earlier ones, never make it look like a new encounter.
+    static func pageKey(for identity: PendantPageIdentity) -> String {
+        let source = "\(identity.deviceID)\u{1F}\(identity.sessionID)\u{1F}\(identity.runID)\u{1F}\(identity.sequence)\u{1F}\(identity.pageIndex)"
         let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
         return "encounter-\(hash.prefix(24))"
+    }
+
+    /// The key stored on a recording: its first page, as of the sync that imported it.
+    static func encounterKey(for session: PendantSessionManifest) -> String {
+        session.contributions.first.map { pageKey(for: $0.identity) } ?? "empty-\(session.index)"
+    }
+
+    static func pageKeys(for session: PendantSessionManifest) -> Set<String> {
+        Set(session.contributions.map { pageKey(for: $0.identity) })
     }
 
     private static func archiveID(for session: PendantSessionManifest, ledger: PendantPageLedger) throws -> String {

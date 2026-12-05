@@ -192,7 +192,7 @@ final class LibraryController: ObservableObject {
             // The same encounter, imported by an earlier sync, that has since grown: its
             // audio archive has a new ID, but it is still one recording. Update it in place
             // (keeping notes, tags, title and tasks) and re-transcribe the longer audio.
-            if let existing = known.recordingForPendantEncounter(key: session.encounterKey, startedAt: plausibleStart) {
+            if let existing = known.recordingForPendantEncounter(keys: session.pageKeys, startedAt: plausibleStart) {
                 // Audio deleted on purpose: the recording is just its text now. Leave it alone.
                 if existing.mediaRelativePath == nil { continue }
                 var updated = existing

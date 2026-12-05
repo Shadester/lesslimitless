@@ -36,4 +36,21 @@ final class PendantEncounterKeyTests: XCTestCase {
             PendantVaultSessionPipeline.encounterKey(for: manifest(pages: 3, firstSequence: 50))
         )
     }
+
+    /// Storing the previously dropped first page makes the encounter start earlier, so its
+    /// first page changes. The recording keeps matching because its old key is still one of
+    /// the encounter's page keys.
+    func testAnEncounterStillContainsTheKeyOfItsFormerFirstPage() {
+        let before = manifest(pages: 3, firstSequence: 1)
+        let oldKey = PendantVaultSessionPipeline.encounterKey(for: before)
+        let earlierPage = PendantSessionPageContribution(
+            identity: PendantPageIdentity(deviceID: "device", sessionID: "session", runID: "run", sequence: 0, pageIndex: 0),
+            timestamp: 0, encodedOpusBytes: []
+        )
+        let after = PendantSessionManifest(
+            index: 0, contributions: [earlierPage] + before.contributions, openingBoundary: nil, closingBoundary: nil
+        )
+        XCTAssertNotEqual(PendantVaultSessionPipeline.encounterKey(for: after), oldKey)
+        XCTAssertTrue(PendantVaultSessionPipeline.pageKeys(for: after).contains(oldKey))
+    }
 }

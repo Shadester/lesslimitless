@@ -7,7 +7,6 @@ public struct PendantPageIngestion: Sendable {
 }
 
 public enum PendantPageIngestorError: Error, Equatable, Sendable {
-    case missingIdentityField(String)
     case valueOutOfRange(String)
     case deviceReportedPageError(UInt64)
 }
@@ -48,11 +47,14 @@ public actor PendantPageIngestor {
     public func recordCount() -> Int { ledger.records.count }
     public func records() -> [PendantPageRecord] { ledger.records }
 
+    /// The pendant's messages are protobuf3, which leaves any field equal to 0 off the wire. So an
+    /// absent identity field means 0, not "malformed": the first page of every burst has
+    /// sequence 0 and carries no `seq` at all. Treating that as an error dropped those pages.
     private func makeIdentity(_ buffer: PendantStorageBuffer, deviceID: String) throws -> PendantPageIdentity {
-        let session = try requiredInt(buffer.session, name: "session")
-        let run = try requiredInt(buffer.run, name: "run")
-        let sequence = try requiredInt(buffer.sequence, name: "sequence")
-        let pageIndex = try requiredInt(buffer.pageIndex, name: "page index")
+        let session = try intValue(buffer.session, name: "session")
+        let run = try intValue(buffer.run, name: "run")
+        let sequence = try intValue(buffer.sequence, name: "sequence")
+        let pageIndex = try intValue(buffer.pageIndex, name: "page index")
         return PendantPageIdentity(
             deviceID: deviceID,
             sessionID: String(session),
@@ -62,8 +64,8 @@ public actor PendantPageIngestor {
         )
     }
 
-    private func requiredInt(_ value: UInt64?, name: String) throws -> Int {
-        guard let value else { throw PendantPageIngestorError.missingIdentityField(name) }
+    private func intValue(_ value: UInt64?, name: String) throws -> Int {
+        let value = value ?? 0
         guard value <= UInt64(Int.max) else { throw PendantPageIngestorError.valueOutOfRange(name) }
         return Int(value)
     }

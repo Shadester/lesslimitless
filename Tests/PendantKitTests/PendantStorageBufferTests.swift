@@ -39,21 +39,47 @@ final class PendantStorageBufferTests: XCTestCase {
         XCTAssertEqual(countAfterDuplicate, 1)
     }
 
-    func testIngestorRejectsStoragePageWithoutIdentity() async throws {
+    /// Regression: protobuf3 leaves zero-valued fields off the wire, so the first page of a burst
+    /// (sequence 0) has no `seq` at all. It was rejected as "missingIdentityField", so those
+    /// pages were never stored.
+    func testIngestorStoresPagesWhoseZeroIdentityFieldsAreAbsent() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PendantPageIngestorTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ingestor = try PendantPageIngestor(rootURL: root)
+
+        var storage = Data()
+        varintField(2, 2, into: &storage)   // session
+        varintField(3, 3, into: &storage)   // run
+        // sequence (4) and page index (5) are 0, so they are not on the wire
+        bytesField(6, Data([0x08, 0x64]), into: &storage)
+        var message = Data()
+        bytesField(2, storage, into: &message)
+
+        let ingestionOptional = try await ingestor.ingest(message, deviceID: "device-01")
+        let ingestion = try XCTUnwrap(ingestionOptional)
+        guard case .stored(let record) = ingestion.result else { return XCTFail("Expected storage") }
+        XCTAssertEqual(record.identity.sessionID, "2")
+        XCTAssertEqual(record.identity.sequence, 0)
+        XCTAssertEqual(record.identity.pageIndex, 0)
+    }
+
+    func testIngestorStillRejectsAStoragePageWithoutAFlashPage() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("PendantPageIngestorTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let ingestor = try PendantPageIngestor(rootURL: root)
         var storage = Data()
-        bytesField(6, Data([0x08, 0x64]), into: &storage)
+        varintField(2, 2, into: &storage)
+        varintField(7, 3, into: &storage)   // the pendant reported a page error and sent no page
         var message = Data()
         bytesField(2, storage, into: &message)
 
         do {
             _ = try await ingestor.ingest(message, deviceID: "device-01")
-            XCTFail("Expected missing identity error")
+            XCTFail("Expected a device page error")
         } catch {
-            XCTAssertEqual(error as? PendantPageIngestorError, .missingIdentityField("session"))
+            XCTAssertEqual(error as? PendantPageIngestorError, .deviceReportedPageError(3))
         }
     }
 

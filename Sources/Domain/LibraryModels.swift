@@ -226,11 +226,11 @@ public struct LibrarySearchResult: Hashable, Sendable {
 
 extension Collection where Element == LibraryRecording {
     /// The recording an exported pendant encounter already belongs to, if an earlier
-    /// sync imported it. Matches by `key`. Recordings imported before keys existed have
+    /// sync imported it. Matches when its stored key is any of the encounter's page `keys`. Recordings imported before keys existed have
     /// none, so those match by an identical start time instead; when several do (the
     /// duplicates this fixes), the longest one wins so it is the one that keeps growing.
-    public func recordingForPendantEncounter(key: String, startedAt: Date?) -> LibraryRecording? {
-        if let match = first(where: { $0.pendantEncounterKey == key }) { return match }
+    public func recordingForPendantEncounter(keys: Set<String>, startedAt: Date?) -> LibraryRecording? {
+        if let match = first(where: { $0.pendantEncounterKey.map(keys.contains) ?? false }) { return match }
         guard let startedAt else { return nil }
         return filter { recording in
             guard recording.pendantEncounterKey == nil, case .pendant = recording.source else { return false }
