@@ -36,6 +36,11 @@ public final class PendantClient: NSObject, ObservableObject {
     @Published public private(set) var lastEvent = "Bluetooth is disabled"
     @Published public private(set) var lastPayloadByteCount: Int?
     @Published public private(set) var storedPageCount = 0
+    /// The pendant's own report: pages used, and whether it is listening or recording.
+    @Published public private(set) var deviceStatus: PendantDeviceStatus?
+    /// Pages received since the current sync began, and how many of them were not already stored.
+    @Published public private(set) var syncPagesReceived = 0
+    @Published public private(set) var syncPagesNew = 0
     /// How many pages the last `freeSyncedPages` told the pendant to delete, and when.
     @Published public private(set) var lastFreed: (count: Int, at: Date)?
     @Published public private(set) var pageVaultError: String?
@@ -202,6 +207,9 @@ public final class PendantClient: NSObject, ObservableObject {
     /// returns early; syncing again picks up the rest.
     public func readStoredPagesUntilIdle() async {
         ackTracker = StoredPageAckTracker()
+        syncPagesReceived = 0
+        syncPagesNew = 0
+        requestDeviceStatus()
         requestStoredPages()
         restartIdleDetection()
         while !isSyncIdle, state == .ready, !Task.isCancelled {
@@ -221,6 +229,7 @@ public final class PendantClient: NSObject, ObservableObject {
         }
         let count = ackTracker.storedCount
         send(.deleteFlashPages(olderThanOrEqualToIndex: UInt32(index)))
+        requestDeviceStatus()   // so the storage line shows the result
         ackTracker = StoredPageAckTracker()
         lastEvent = "Freed \(count) synced page(s) on the pendant"
         lastFreed = (count, Date())
@@ -324,6 +333,7 @@ public final class PendantClient: NSObject, ObservableObject {
 
     private func clearConnection() {
         connectedPeripheral = nil
+        deviceStatus = nil
         controlCharacteristic = nil
         dataCharacteristic = nil
         batteryCharacteristic = nil
@@ -539,12 +549,15 @@ extension PendantClient: CBPeripheralDelegate {
                 guard let payload = try await currentReassembler.receive(fragment) else { return }
                 guard self.isCurrent(peripheral), self.reassembler === currentReassembler else { return }
                 self.lastPayloadByteCount = payload.count
+                if let status = PendantDeviceStatusParser.decode(from: payload) { self.deviceStatus = status }
                 self.restartIdleDetection()
                 do {
                     if let ingestor = self.pageIngestor,
                        let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
                         self.storedPageCount = await ingestor.recordCount()
                         self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex)
+                        self.syncPagesReceived += 1
+                        if case .stored = ingestion.result { self.syncPagesNew += 1 }
                         self.lastEvent = ingestion.summary == nil
                             ? "Stored raw page; metadata needs review"
                             : "Stored pendant page locally"

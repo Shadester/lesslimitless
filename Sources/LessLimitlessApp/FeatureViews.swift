@@ -376,11 +376,14 @@ private struct LevelRow: View {
     }
 }
 
+private enum SyncPhase { case reading, importing }
+
 struct PendantView: View {
     @EnvironmentObject private var client: PendantClient
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var settings: AppSettingsController
     @State private var isSyncingToLibrary = false
+    @State private var syncPhase: SyncPhase?
     @State private var syncStatusText: String?
 
     var body: some View {
@@ -397,6 +400,14 @@ struct PendantView: View {
                         DetailLine(label: "Connection", value: stateLabel)
                         DetailLine(label: "Battery", value: client.batteryPercent.map { "\($0)%" } ?? "—")
                         DetailLine(label: "Durably stored pages", value: "\(client.storedPageCount)")
+                        if let status = client.deviceStatus {
+                            if let used = status.usedPages, let total = status.totalPages {
+                                DetailLine(label: "Pendant storage", value: "\(used) of \(total) pages used")
+                            }
+                            if let recording = status.recording {
+                                DetailLine(label: "Pendant is", value: recording == .recording ? "Recording" : recording == .listening ? "Listening for speech" : "Not recording")
+                            }
+                        }
                         if let freed = client.lastFreed {
                             DetailLine(label: "Freed on pendant", value: "\(freed.count) page(s), \(freed.at.formatted(date: .omitted, time: .shortened))")
                         }
@@ -444,10 +455,11 @@ struct PendantView: View {
                         Button("Sync") {
                             Task {
                                 isSyncingToLibrary = true
-                                syncStatusText = "Reading pages from the pendant…"
+                                syncStatusText = nil
+                                syncPhase = .reading
                                 await client.readStoredPagesUntilIdle()
                                 if settings.freePendantStorageAfterSync { client.freeSyncedPages() }
-                                await importToLibrary()
+                                await importToLibrary(includePageCounts: true)
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -467,7 +479,26 @@ struct PendantView: View {
                     }
                 }
 
-                if let syncStatusText {
+                if let syncPhase {
+                    VStack(spacing: 6) {
+                        switch syncPhase {
+                        case .reading:
+                            // The pendant's used-page count is the best total available; it may
+                            // not match pages received exactly, so the bar is capped at full.
+                            if let used = client.deviceStatus?.usedPages, used > 0 {
+                                ProgressView(value: Double(min(client.syncPagesReceived, used)), total: Double(used))
+                                    .frame(maxWidth: 320)
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text("Reading pages from the pendant… \(client.syncPagesReceived) received (\(client.syncPagesNew) new)")
+                        case .importing:
+                            ProgressView().controlSize(.small)
+                            Text("Importing recordings…")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                } else if let syncStatusText {
                     Text(syncStatusText).font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -492,14 +523,17 @@ struct PendantView: View {
     }
 
     /// Decodes the vault's pages into Library recordings, then queues transcription.
-    private func importToLibrary() async {
-        syncStatusText = "Importing recordings…"
+    private func importToLibrary(includePageCounts: Bool = false) async {
+        syncPhase = .importing
         let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant", encounterGapMilliseconds: settings.encounterGapMilliseconds)
         if let error = library.errorMessage {
             syncStatusText = error
         } else {
-            syncStatusText = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
+            let result = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
+            let pages = includePageCounts && client.syncPagesReceived > 0 ? " Read \(client.syncPagesReceived) pages (\(client.syncPagesNew) new)." : ""
+            syncStatusText = result + pages
         }
+        syncPhase = nil
         isSyncingToLibrary = false
         await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
     }
