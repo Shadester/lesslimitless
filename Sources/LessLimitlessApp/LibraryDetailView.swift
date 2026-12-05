@@ -51,34 +51,41 @@ struct LibraryDetailView: View {
                     Button("Summarize") { summarize() }
                         .disabled(settings.summaryBackend == nil || isWorking)
                 }
-                Menu("More", systemImage: "ellipsis.circle") {
-                    Button("Re-transcribe") { transcribe() }
-                        .disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
-                    Button("Re-summarize") { summarize() }
-                        .disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
-                    Divider()
-                    Button("Delete Audio…") { confirmingDeleteAudio = true }
-                        .disabled(draft.mediaRelativePath == nil || isWorking)
-                    Button("Delete Recording…", role: .destructive) { confirmingDelete = true }
+                Menu {
+                    Section("Redo") {
+                        Button("Transcribe Again") { transcribe() }
+                            .disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
+                        Button("Summarize Again") { summarize() }
+                            .disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
+                    }
+                    Section("Delete") {
+                        Button("Delete Audio Only…") { confirmingDeleteAudio = true }
+                            .disabled(draft.mediaRelativePath == nil || isWorking)
+                        Button("Delete Audio and Text…", role: .destructive) { confirmingDelete = true }
+                    }
+                } label: {
+                    Label("Actions", systemImage: "ellipsis.circle")
+                        .labelStyle(.titleAndIcon)
                 }
+                .help("Transcribe or summarize again, or delete this recording")
             }
         }
         .confirmationDialog(
-            "Delete this recording's audio? The audio and its stored pendant pages are removed permanently. The transcript, summary, tasks and notes stay. This can't be undone.",
+            "Delete the audio only? The audio is removed permanently. The transcript, summary, tasks and notes stay. This can't be undone.",
             isPresented: $confirmingDeleteAudio,
             titleVisibility: .visible
         ) {
-            Button("Delete Audio", role: .destructive) {
+            Button("Delete Audio Only", role: .destructive) {
                 playback.stop()
                 Task { await library.deleteAudio(draft, encounterGapMilliseconds: settings.encounterGapMilliseconds) }
             }
         }
         .confirmationDialog(
-            "Delete this recording? Its audio, stored pendant pages, transcript, summary and tasks are removed permanently. This can't be undone.",
+            "Delete the audio and the text? The audio, transcript, summary and tasks are removed permanently. This can't be undone.",
             isPresented: $confirmingDelete,
             titleVisibility: .visible
         ) {
-            Button("Delete Recording", role: .destructive) {
+            Button("Delete Audio and Text", role: .destructive) {
                 playback.stop()
                 Task {
                     await library.delete(draft, encounterGapMilliseconds: settings.encounterGapMilliseconds)
