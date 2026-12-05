@@ -685,18 +685,23 @@ struct SettingsView: View {
                     ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
                 }
                 WhisperModelPicker()
-                Button("Re-transcribe All Recordings…") { confirmingRetranscribeAll = true }
-                    .disabled(settings.transcriptionJobTemplate == nil || library.transcribingID != nil)
-                if let total = library.transcriptionQueueTotal {
-                    ProgressView(value: Double(library.transcriptionQueueCompleted), total: Double(total)) {
-                        Text("Transcribing \(min(library.transcriptionQueueCompleted + 1, total)) of \(total)")
+                VStack(alignment: .leading, spacing: 6) {
+                    Button("Re-transcribe All Recordings…") { confirmingRetranscribeAll = true }
+                        .disabled(settings.transcriptionJobTemplate == nil || library.transcribingID != nil)
+                    if let total = library.transcriptionQueueTotal {
+                        ProgressView(value: Double(library.transcriptionQueueCompleted), total: Double(total)) {
+                            Text("Transcribing \(min(library.transcriptionQueueCompleted + 1, total)) of \(total)")
+                        }
                     }
+                    Text("Use after changing the model or language. Replaces existing transcripts and summaries.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Use after changing the model or language. Replaces existing transcripts and summaries.")
-                    .font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("Advanced") {
-                    TextField("whisper.cpp executable", text: $settings.whisperExecutablePath)
-                    TextField("Model file", text: $settings.whisperModelPath)
+                    VStack(alignment: .leading, spacing: 12) {
+                        PathField(label: "whisper.cpp executable", text: $settings.whisperExecutablePath)
+                        PathField(label: "Model file", text: $settings.whisperModelPath)
+                    }
+                    .padding(.top, 6)
                 }
             }
             Section("Pendant") {
@@ -762,6 +767,23 @@ struct SettingsView: View {
                     await library.retranscribeAll(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
                 }
             }
+        }
+    }
+}
+
+/// A label above a full-width path field, so a long path has room and is clearly the field's value.
+private struct PathField: View {
+    let label: String
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            TextField(label, text: $text)
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.callout, design: .monospaced))
+                .truncationMode(.head)
         }
     }
 }
