@@ -892,35 +892,86 @@ struct WhisperModelPicker: View {
     }
 }
 
-/// Pendant hardware tips. From Limitless's help pages (since offline) and community
-/// guides, not tested on every firmware: the app is read-only and cannot control the pendant.
+/// Pendant hardware help, in short sections: pairing, reset, light colors, listening. From Limitless's own help
+/// articles (see docs/PENDANT_HARDWARE.md) and community guides; not tested on every firmware. This app only
+/// reads the pendant (and frees pages if you turn that on), so it cannot reset or pair it for you.
 private struct PendantHelp: View {
     var body: some View {
         DisclosureGroup("Pendant help") {
-            VStack(alignment: .leading, spacing: 14) {
-                helpBlock("Pair with a different device", """
-                    A pendant keeps one pairing. In the old Limitless app choose Forget This Device, then remove the pendant under System Settings > Bluetooth on this Mac and connect again. If the old device is gone, reset the pendant (below).
-                    """)
-                helpBlock("Reset the pendant", """
-                    Press the button once and release, then press again and hold. Purple means it is resetting; blue means it is ready to pair. Reset it after syncing: a reset may erase recordings that have not been synced. A solid red light means the presses were too slow: hold the button until the red light goes out, then try again faster.
-                    """)
-                helpBlock("Light colors", """
-                    Blue: ready to pair. Purple: resetting. Solid red: recovery mode (hold the button until it goes out). Blinking red is an error: 3 blinks recording is restarting, 4 temperature out of range, 10 out of memory; slow pulsing red means a microphone failed to start.
-                    """)
-                helpBlock("Start or stop listening", """
-                    Long-press the pendant's button to turn listening off or on. The pendant's own light shows its state, and the Pendant page shows whether it is listening. This app cannot start or stop listening. It reads stored recordings and only deletes them from the pendant if you turn on \"Free pendant storage after syncing\" in Settings.
-                    """)
+            VStack(alignment: .leading, spacing: 18) {
+                section("Pair this pendant", symbol: "link") {
+                    steps([
+                        "Unplug it from the charger.",
+                        "The light should be blue. If it isn't, reset it first (below).",
+                        "Turn on Bluetooth above, press Scan, then Connect on your pendant. macOS may ask to pair."
+                    ])
+                }
+                section("Pair with a different device", symbol: "arrow.left.arrow.right") {
+                    note("A pendant keeps one pairing. Forget it in the old Limitless app (Forget This Device) and remove it under System Settings > Bluetooth on this Mac, then connect again. If the old device is gone, reset the pendant.")
+                }
+                section("Reset the pendant", symbol: "arrow.counterclockwise") {
+                    steps([
+                        "Make sure there is no red light. If there is, hold the button 10 seconds or more until it goes out.",
+                        "Press and release the button, then immediately press and hold it.",
+                        "Keep holding through the purple light. Release when it goes out.",
+                        "A blue light means it is ready to pair."
+                    ])
+                    note("A reset deletes recordings that have not synced. Sync first.", warning: true)
+                }
+                section("Light colors", symbol: "lightbulb") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        light(.blue, "Blue", "Ready to pair.")
+                        light(.purple, "Purple", "Resetting.")
+                        light(.red, "Solid red", "Recovery mode. Hold the button until it goes out.")
+                        light(.red, "Blinking red", "3 blinks, then a pause: its clock needs to sync. Other counts reported by users: 4 means too hot or cold, 10 means out of memory; a slow pulse means a microphone failed to start.")
+                        light(.orange, "Orange", "Charging.")
+                        light(.gray, "White or green", "Recording or charging states. Limitless does not say exactly which.")
+                    }
+                }
+                section("Start or stop listening", symbol: "ear") {
+                    note("Long-press the pendant's button to turn listening off or on. The Pendant page above shows whether it is listening. This app cannot start or stop it.")
+                }
             }
             .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func helpBlock(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).fontWeight(.medium)
-            Text(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " "))
-                .font(.caption).foregroundStyle(.secondary)
+    private func section<Content: View>(_ title: String, symbol: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(title, systemImage: symbol).font(.subheadline.weight(.semibold))
+            content()
+        }
+    }
+
+    private func steps(_ items: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(index + 1).").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(width: 18, alignment: .trailing)
+                    Text(item).font(.caption)
+                }
+            }
+        }
+    }
+
+    private func note(_ text: String, warning: Bool = false) -> some View {
+        Label {
+            Text(text).font(.caption).foregroundStyle(warning ? .primary : .secondary)
+        } icon: {
+            if warning { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption) }
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    private func light(_ color: Color, _ name: String, _ meaning: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Circle().fill(color).frame(width: 9, height: 9)
+                .overlay(Circle().stroke(.secondary.opacity(0.4), lineWidth: 0.5))
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+            Text(name).font(.caption.weight(.medium)).frame(width: 92, alignment: .leading)
+            Text(meaning).font(.caption).foregroundStyle(.secondary)
         }
     }
 }
