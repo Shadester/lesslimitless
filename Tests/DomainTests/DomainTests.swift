@@ -214,4 +214,28 @@ final class DomainTests: XCTestCase {
         let decoded = try JSONDecoder().decode(LibraryRecording.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertNil(decoded.pendantEncounterKey)
     }
+
+    func testEditsLaidOverANewerRecordingKeepOnlyWhatTheUserChanged() {
+        let original = LibraryRecording(title: "Pendant recording", source: .imported, notes: "old notes")
+        let baseline = RecordingEdits(original)
+
+        // The user rewrote the notes while a summary generated a new title and transcript.
+        var draft = original
+        draft.notes = "my notes"
+        var updated = original
+        updated.title = "Grocery run"
+        updated.transcriptSegments = [TranscriptSegment(startTime: 0, endTime: 1, text: "milk")]
+
+        let merged = RecordingEdits(draft).applied(to: updated, since: baseline)
+        XCTAssertEqual(merged.notes, "my notes")
+        XCTAssertEqual(merged.title, "Grocery run", "an untouched field follows the library")
+        XCTAssertEqual(merged.transcriptSegments.map(\.text), ["milk"])
+    }
+
+    func testEditsChangeNothingWhenTheUserTouchedNothing() {
+        let original = LibraryRecording(title: "A", source: .imported, notes: "n", tags: ["x"])
+        var updated = original
+        updated.title = "B"
+        XCTAssertEqual(RecordingEdits(original).applied(to: updated, since: RecordingEdits(original)), updated)
+    }
 }

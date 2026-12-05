@@ -6,6 +6,8 @@ struct LibraryDetailView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @Environment(\.dismiss) private var dismiss
     @State private var draft: LibraryRecording
+    /// The title, tags and notes as last stored; tells the user's edits apart from library updates.
+    @State private var baseline: RecordingEdits
     @State private var detailsExpanded = false
     @State private var confirmingDeleteAudio = false
     @State private var confirmingDelete = false
@@ -15,7 +17,13 @@ struct LibraryDetailView: View {
 
     init(recording: LibraryRecording) {
         _draft = State(initialValue: recording)
+        _baseline = State(initialValue: RecordingEdits(recording))
     }
+
+    private var editable: RecordingEdits { RecordingEdits(draft) }
+
+    private var needsTranscript: Bool { draft.mediaRelativePath != nil && draft.transcriptSegments.isEmpty }
+    private var needsSummary: Bool { !draft.transcriptSegments.isEmpty && latestSummary == nil }
 
     var body: some View {
         ScrollView {
@@ -33,12 +41,26 @@ struct LibraryDetailView: View {
         .toolbar {
             ToolbarItemGroup {
                 if isWorking { ProgressView().controlSize(.small) }
-                Button("Transcribe") { transcribe() }.disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
-                Button("Summarize") { summarize() }.disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
-                Button("Save") { Task { await library.save(draft) } }
-                Button("Delete Audio") { confirmingDeleteAudio = true }
-                    .disabled(draft.mediaRelativePath == nil || isWorking)
-                Button("Delete", role: .destructive) { confirmingDelete = true }
+                // Transcription and summaries run by themselves after a sync; these only
+                // appear when one is missing (it failed, or there was no model or provider yet).
+                if needsTranscript {
+                    Button("Transcribe") { transcribe() }
+                        .disabled(settings.transcriptionJobTemplate == nil || isWorking)
+                }
+                if needsSummary {
+                    Button("Summarize") { summarize() }
+                        .disabled(settings.summaryBackend == nil || isWorking)
+                }
+                Menu("More", systemImage: "ellipsis.circle") {
+                    Button("Re-transcribe") { transcribe() }
+                        .disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
+                    Button("Re-summarize") { summarize() }
+                        .disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
+                    Divider()
+                    Button("Delete Audio…") { confirmingDeleteAudio = true }
+                        .disabled(draft.mediaRelativePath == nil || isWorking)
+                    Button("Delete Recording…", role: .destructive) { confirmingDelete = true }
+                }
             }
         }
         .confirmationDialog(
@@ -67,9 +89,32 @@ struct LibraryDetailView: View {
         .task {
             if let url = await library.mediaURL(for: draft) { playback.load(url) }
         }
-        .onDisappear { playback.stop() }
+        .task(id: editable) {
+            // Debounced autosave: restarts on every keystroke, saves after a quiet second.
+            guard editable != baseline else { return }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            await library.saveEdits(of: draft.id, title: draft.title, tags: draft.tags, notes: draft.notes)
+        }
+        .onDisappear {
+            playback.stop()
+            // The debounce is cancelled with the view, so flush any edit it had not saved yet.
+            let id = draft.id, edits = editable, library = library
+            if edits != baseline { Task { await library.saveEdits(of: id, title: edits.title, tags: edits.tags, notes: edits.notes) } }
+        }
         .onReceive(library.$recordings) { recordings in
-            if let updated = recordings.first(where: { $0.id == draft.id }) { draft = updated }
+            guard let updated = recordings.first(where: { $0.id == draft.id }) else { return }
+            let stored = RecordingEdits(updated)
+            if editable == baseline || editable == stored {
+                // Nothing of yours is pending (or it just landed): follow the library, which
+                // also picks up a title the summary generated.
+                draft = updated
+            } else {
+                // You are mid-edit: take everything new except the fields you changed, so a
+                // title generated meanwhile survives an edit to the notes.
+                draft = editable.applied(to: updated, since: baseline)
+            }
+            baseline = stored
         }
     }
 

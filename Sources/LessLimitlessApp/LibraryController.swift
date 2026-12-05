@@ -53,6 +53,17 @@ final class LibraryController: ObservableObject {
 
     /// Deletes a recording for good: its audio, its pendant pages in the vault, and the
     /// text. The encounter is remembered as deleted so the pendant cannot send it back.
+    /// Saves only the fields the detail page edits, on top of the latest stored recording,
+    /// so a stale page can never overwrite a newer transcript, summary or generated title.
+    func saveEdits(of id: UUID, title: String, tags: [String], notes: String) async {
+        guard var latest = recordings.first(where: { $0.id == id }),
+              latest.title != title || latest.tags != tags || latest.notes != notes else { return }
+        latest.title = title
+        latest.tags = tags
+        latest.notes = notes
+        await save(latest)
+    }
+
     func delete(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
         guard let store else { return }
         // Pages first: deleting the recording first and failing here would let the next
