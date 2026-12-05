@@ -813,7 +813,12 @@ struct WhisperModelPicker: View {
                     }
                     Spacer()
                     if settings.downloadingModel == model {
-                        ProgressView(value: settings.downloadProgress).frame(width: 90)
+                        HStack(spacing: 6) {
+                            ProgressView(value: settings.downloadProgress).frame(width: 90)
+                            Text(settings.downloadProgress.formatted(.percent.precision(.fractionLength(0))))
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .frame(width: 36, alignment: .trailing)
+                        }
                     } else if settings.isSelected(model) {
                         Label("In use", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
                     } else {

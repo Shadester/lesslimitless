@@ -80,13 +80,15 @@ public struct WhisperModelStore: Sendable {
 
     /// Downloads `model`, reporting 0...1 progress, then verifies and installs it.
     public func download(_ model: WhisperModel, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let observer = ProgressObserver(progress)
-        let (file, response) = try await URLSession.shared.download(from: model.url, delegate: observer)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            try? FileManager.default.removeItem(at: file)
-            throw WhisperModelError.badResponse
-        }
+        let file = try await Self.fetch(model.url, progress: progress)
         try install(downloadedFile: file, as: model)
+    }
+
+    /// Downloads `url` to a temporary file and returns it, reporting 0...1 progress as bytes arrive.
+    /// Progress needs a session-level delegate: URLSession's async `download(from:delegate:)` never
+    /// calls `didWriteData`, so a bar driven through it stays at zero for the whole download.
+    static func fetch(_ url: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try await DownloadObserver(progress).download(from: url)
     }
 
     static func sha256(ofFileAt url: URL) throws -> String {
@@ -100,14 +102,59 @@ public struct WhisperModelStore: Sendable {
     }
 }
 
-private final class ProgressObserver: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+/// Owns one download: reports progress, moves the finished file out of URLSession's temporary
+/// location (which is deleted when the delegate call returns), and resumes the caller exactly once.
+private final class DownloadObserver: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let report: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var task: URLSessionDownloadTask?
+
     init(_ report: @escaping @Sendable (Double) -> Void) { self.report = report }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten written: Int64, totalBytesExpectedToWrite expected: Int64) {
-        if expected > 0 { report(Double(written) / Double(expected)) }
+    func download(from url: URL) async throws -> URL {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+                let task = session.downloadTask(with: url)
+                lock.lock()
+                self.continuation = continuation
+                self.task = task
+                lock.unlock()
+                task.resume()
+                session.finishTasksAndInvalidate()
+            }
+        } onCancel: {
+            lock.lock(); let task = self.task; lock.unlock()
+            task?.cancel()
+        }
     }
 
-    // Required by the protocol; the async `download` API hands back the file itself.
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    private func finish(_ result: Result<URL, Error>) {
+        lock.lock(); let continuation = self.continuation; self.continuation = nil; lock.unlock()
+        continuation?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten written: Int64, totalBytesExpectedToWrite expected: Int64) {
+        if expected > 0 { report(min(1, Double(written) / Double(expected))) }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
+            finish(.failure(WhisperModelError.badResponse))
+            return
+        }
+        let kept = FileManager.default.temporaryDirectory.appendingPathComponent("whisper-model-\(UUID().uuidString).download")
+        do {
+            try FileManager.default.moveItem(at: location, to: kept)
+            report(1)
+            finish(.success(kept))
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
+    }
 }

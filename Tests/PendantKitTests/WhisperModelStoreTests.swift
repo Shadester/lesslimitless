@@ -46,3 +46,36 @@ final class WhisperModelStoreTests: XCTestCase {
         XCTAssertEqual(Set(WhisperModel.allCases.map(\.sha256)).count, WhisperModel.allCases.count)
     }
 }
+
+final class WhisperModelDownloadTests: XCTestCase {
+    func testFetchReportsRisingProgressAndReturnsTheFile() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("whisper-fetch-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try Data(repeating: 7, count: 5_000_000).write(to: source)
+
+        let seen = ProgressLog()
+        let file = try await WhisperModelStore.fetch(source) { seen.add($0) }
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        XCTAssertEqual(try Data(contentsOf: file).count, 5_000_000)
+        let values = seen.values
+        XCTAssertFalse(values.isEmpty, "progress was never reported")
+        XCTAssertEqual(values.last, 1)
+        XCTAssertEqual(values, values.sorted(), "progress went backwards")
+    }
+
+    func testFetchFailsForAMissingFile() async {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("no-such-\(UUID().uuidString).bin")
+        do {
+            _ = try await WhisperModelStore.fetch(missing) { _ in }
+            XCTFail("expected an error")
+        } catch {}
+    }
+}
+
+private final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Double] = []
+    var values: [Double] { lock.lock(); defer { lock.unlock() }; return stored }
+    func add(_ value: Double) { lock.lock(); stored.append(value); lock.unlock() }
+}
