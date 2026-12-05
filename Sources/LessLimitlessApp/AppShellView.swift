@@ -5,9 +5,13 @@ struct AppShellView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @State private var selection: Destination? = .library
 
+    private var visibleDestinations: [Destination] {
+        Destination.allCases.filter { $0 != .record || settings.showMacRecording }
+    }
+
     var body: some View {
         NavigationSplitView {
-            List(Destination.allCases, selection: $selection) { destination in
+            List(visibleDestinations, selection: $selection) { destination in
                 Label(destination.title, systemImage: destination.symbol)
                     .tag(destination)
             }

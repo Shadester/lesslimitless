@@ -44,7 +44,7 @@ struct LibraryView: View {
                     ContentUnavailableView(
                         query.isEmpty ? "No local recordings" : "No matching recordings",
                         systemImage: query.isEmpty ? "waveform" : "magnifyingglass",
-                        description: Text(library.errorMessage ?? "Record Mac audio or sync a pendant to build your local library.")
+                        description: Text(library.errorMessage ?? "Sync your pendant to build your local library.")
                     )
                 }
             }
@@ -678,6 +678,11 @@ struct SettingsView: View {
             Section("Storage") {
                 LabeledContent("Library", value: "Application Support/LessLimitless")
                 Text("Files rely on FileVault until an encrypted-library mode is added.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Mac audio") {
+                Toggle("Show Mac audio recording", isOn: $settings.showMacRecording)
+                Text("Adds a Record tab for capturing system or app audio on this Mac. The app is built around the pendant, so this is off by default.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("About") {

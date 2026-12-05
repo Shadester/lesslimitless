@@ -28,6 +28,8 @@ final class AppSettingsController: ObservableObject {
     @Published var encounterGapMinutes: Double { didSet { defaults.set(encounterGapMinutes, forKey: Keys.encounterGapMinutes) } }
     /// After a sync, tell the pendant to free the pages that are safely stored here.
     @Published var freePendantStorageAfterSync: Bool { didSet { defaults.set(freePendantStorageAfterSync, forKey: Keys.freePendantStorage) } }
+    /// Mac audio capture is secondary to the pendant, so its sidebar tab is opt-in.
+    @Published var showMacRecording: Bool { didSet { defaults.set(showMacRecording, forKey: Keys.showMacRecording) } }
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
     @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
@@ -46,6 +48,7 @@ final class AppSettingsController: ObservableObject {
         static let transcriptionLanguage = "LessLimitless.transcriptionLanguage"
         static let encounterGapMinutes = "LessLimitless.encounterGapMinutes"
         static let freePendantStorage = "LessLimitless.freePendantStorageAfterSync"
+        static let showMacRecording = "LessLimitless.showMacRecording"
         static let llmEndpoint = "LessLimitless.llmEndpoint"
         static let llmModel = "LessLimitless.llmModel"
         static let autoSummarize = "LessLimitless.autoSummarize"
@@ -69,6 +72,7 @@ final class AppSettingsController: ObservableObject {
         let savedGap = defaults.double(forKey: Keys.encounterGapMinutes)
         encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
         freePendantStorageAfterSync = defaults.bool(forKey: Keys.freePendantStorage)
+        showMacRecording = defaults.bool(forKey: Keys.showMacRecording)
         llmEndpoint = defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions"
         llmModel = defaults.string(forKey: Keys.llmModel) ?? ""
         // Summaries now also produce a title and a todo list, and no recording
