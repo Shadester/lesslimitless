@@ -235,7 +235,9 @@ extension Collection where Element == LibraryRecording {
     /// none, so those match by an identical start time instead; when several do (the
     /// duplicates this fixes), the longest one wins so it is the one that keeps growing.
     public func recordingForPendantEncounter(keys: Set<String>, startedAt: Date?) -> LibraryRecording? {
-        if let match = first(where: { $0.pendantEncounterKey.map(keys.contains) ?? false }) { return match }
+        // Several can match after a merge or split; the earliest is the one that carries the encounter on.
+        let keyed = filter { $0.pendantEncounterKey.map(keys.contains) ?? false }
+        if let match = keyed.min(by: { $0.startedAt < $1.startedAt }) { return match }
         guard let startedAt else { return nil }
         return filter { recording in
             guard recording.pendantEncounterKey == nil, case .pendant = recording.source else { return false }

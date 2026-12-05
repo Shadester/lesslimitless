@@ -29,6 +29,8 @@ public enum PendantSessionBoundary: Equatable, Sendable {
     case recordingStarted(PendantPageIdentity)
     case recordingStopped(PendantPageIdentity)
     case timestampGap(previous: PendantPageIdentity, next: PendantPageIdentity)
+    /// The user cut the recording here.
+    case manualSplit(PendantPageIdentity)
 }
 
 public enum PendantSessionDiagnostic: Equatable, Sendable {
@@ -73,9 +75,20 @@ public struct PendantSessionAssembler: Sendable {
     public static let defaultEncounterGapMilliseconds: UInt64 = 2 * 60 * 1_000
 
     private let encounterGapMilliseconds: UInt64
+    private let forcedSplitKeys: Set<String>
+    private let suppressedSplitKeys: Set<String>
 
-    public init(encounterGapMilliseconds: UInt64 = Self.defaultEncounterGapMilliseconds) {
+    /// `forcedSplitKeys` are page keys (`PendantPageIdentity.stableKey`) where a new encounter always
+    /// starts; `suppressedSplitKeys` are pages where a silence gap does not start one. Both come from
+    /// the user's cuts and joins (`ConversationBoundaries`).
+    public init(
+        encounterGapMilliseconds: UInt64 = Self.defaultEncounterGapMilliseconds,
+        forcedSplitKeys: Set<String> = [],
+        suppressedSplitKeys: Set<String> = []
+    ) {
         self.encounterGapMilliseconds = encounterGapMilliseconds
+        self.forcedSplitKeys = forcedSplitKeys
+        self.suppressedSplitKeys = suppressedSplitKeys
     }
 
     public func assemble(_ pages: [PendantSessionPage]) -> PendantSessionAssembly {
@@ -130,13 +143,21 @@ public struct PendantSessionAssembler: Sendable {
             let hasStop = audio.contains { $0.didStopRecording == true }
             if page.summary.timestamp == nil { diagnostics.append(.missingTimestamp(page.identity)) }
 
-            if let previous, let previousTimestamp = previous.summary.timestamp,
-               let timestamp = page.summary.timestamp,
-               timestamp >= previousTimestamp,
-               timestamp - previousTimestamp >= encounterGapMilliseconds {
-                let boundary = PendantSessionBoundary.timestampGap(previous: previous.identity, next: page.identity)
-                finish(pendingClosing ?? boundary)
-                openingBoundary = boundary
+            if let previous {
+                let key = forcedSplitKeys.isEmpty && suppressedSplitKeys.isEmpty ? nil : page.identity.stableKey
+                let forced = key.map(forcedSplitKeys.contains) ?? false
+                var gap = false
+                if let previousTimestamp = previous.summary.timestamp, let timestamp = page.summary.timestamp,
+                   timestamp >= previousTimestamp, timestamp - previousTimestamp >= encounterGapMilliseconds {
+                    gap = !(key.map(suppressedSplitKeys.contains) ?? false)
+                }
+                if forced || gap {
+                    let boundary: PendantSessionBoundary = forced
+                        ? .manualSplit(page.identity)
+                        : .timestampGap(previous: previous.identity, next: page.identity)
+                    finish(pendingClosing ?? boundary)
+                    openingBoundary = boundary
+                }
             }
             if contributions.isEmpty, openingBoundary == nil, hasStart {
                 openingBoundary = .recordingStarted(page.identity)

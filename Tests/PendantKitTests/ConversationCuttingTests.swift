@@ -1,0 +1,138 @@
+import COpus
+import Foundation
+import XCTest
+@testable import PendantKit
+
+final class ConversationCuttingTests: XCTestCase {
+    func testBoundariesPersistAndJoinUndoesASplit() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("conversation-boundaries.json")
+        var boundaries = ConversationBoundaries(fileURL: file)
+        try boundaries.split(at: ["a", "b"])
+        try boundaries.join(at: ["b", "c"]) // b: undo our cut; c: override a silence gap
+        XCTAssertEqual(boundaries.splitBefore, ["a"])
+        XCTAssertEqual(boundaries.joinBefore, ["c"])
+
+        let reopened = ConversationBoundaries(fileURL: file)
+        XCTAssertEqual(reopened.splitBefore, ["a"])
+        XCTAssertEqual(reopened.joinBefore, ["c"])
+
+        var again = reopened
+        try again.split(at: ["c"]) // cutting where we had joined removes the join
+        XCTAssertTrue(again.joinBefore.isEmpty)
+        XCTAssertEqual(again.splitBefore, ["a", "c"])
+    }
+
+    func testForcedSplitCutsInsideOneBurstAndSuppressedSplitJoinsAcrossAGap() {
+        let pages = (0..<3).map { page($0, timestamp: UInt64(1_000 + $0 * 1_000)) }
+        let forced = PendantSessionAssembler(forcedSplitKeys: [pages[2].identity.stableKey]).assemble(pages)
+        XCTAssertEqual(forced.sessions.map { $0.contributions.count }, [2, 1])
+        XCTAssertEqual(forced.sessions[1].openingBoundary, .manualSplit(pages[2].identity))
+
+        let gapped = [page(0, timestamp: 1_000), page(1, timestamp: 1_000 + 10 * 60_000)]
+        XCTAssertEqual(PendantSessionAssembler().assemble(gapped).sessions.count, 2)
+        let joined = PendantSessionAssembler(suppressedSplitKeys: [gapped[1].identity.stableKey]).assemble(gapped)
+        XCTAssertEqual(joined.sessions.count, 1)
+        // A forced cut is not undone by a suppressed gap on another page, and a first page cannot be cut.
+        XCTAssertEqual(PendantSessionAssembler(forcedSplitKeys: [pages[0].identity.stableKey]).assemble(pages).sessions.count, 1)
+    }
+
+    func testPipelineOffsetsFollowPacketLengthsAndASplitSeparatesTheEncounters() throws {
+        let vault = try makeRoot(), wavs = try makeRoot(), boundariesRoot = try makeRoot()
+        defer { for url in [vault, wavs, boundariesRoot] { try? FileManager.default.removeItem(at: url) } }
+        let ledger = try PendantPageLedger(rootURL: vault)
+        // Four pages of audio, 20 ms, 40 ms, 20 ms, 20 ms (320 and 640 samples at 16 kHz), a second apart.
+        let packets = try encodedPackets(frameSizes: [320, 640, 320, 320])
+        let identities = (0..<4).map { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: $0, pageIndex: $0) }
+        for (index, identity) in identities.enumerated() {
+            _ = try ledger.ingest(opusPage(timestamp: UInt64(1_000 + index * 1_000), opus: packets[index]), for: identity)
+        }
+
+        let whole = try PendantVaultSessionPipeline(ledger: ledger)
+        let firstKey = identities[0].stableKey
+        let offsets = whole.pageAudioOffsets(forEncounterKey: firstKey)
+        XCTAssertEqual(offsets.map(\.pageKey), identities.map(\.stableKey))
+        XCTAssertEqual(offsets.map(\.startSeconds), [0, 0.02, 0.06, 0.08])
+
+        var boundaries = ConversationBoundaries(fileURL: boundariesRoot.appendingPathComponent("b.json"))
+        try boundaries.split(at: [identities[2].stableKey])
+        let split = try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: boundaries.assembler(encounterGapMilliseconds: 120_000))
+        let report = try split.exportToLibrary(wavRootURL: wavs)
+        XCTAssertEqual(report.exportedSessions.count, 2)
+        XCTAssertTrue(report.exportedSessions[0].pageKeys.isDisjoint(with: report.exportedSessions[1].pageKeys))
+        XCTAssertEqual(split.pageAudioOffsets(forEncounterKey: identities[2].stableKey).map(\.startSeconds), [0, 0.02])
+
+        // Removing the second half's pages leaves the first half's pages in the vault.
+        XCTAssertEqual(try split.removePages(forEncounterKey: identities[2].stableKey), 2)
+        XCTAssertEqual(try PendantPageLedger(rootURL: vault).records.map(\.identity).sorted { $0.sequence < $1.sequence }, Array(identities[0..<2]))
+    }
+
+    private func page(_ sequence: Int, timestamp: UInt64) -> PendantSessionPage {
+        let audio = FlashPageAudio(
+            pcmOmni: nil, pcmDirectional: nil, pcmBeamforming: nil,
+            codecBeamforming: Data([UInt8(sequence + 1)]), codecManualBeamforming: nil, pcmManualBeamforming: nil,
+            didStartRecording: nil, didStopRecording: nil, codecType: 1,
+            numFrames: 1, degreeArrival: nil, hasEncryptedCodecPayload: false
+        )
+        return PendantSessionPage(
+            identity: PendantPageIdentity(deviceID: "device", sessionID: "session", runID: "run", sequence: sequence, pageIndex: sequence),
+            summary: FlashPageSummary(timestamp: timestamp, bootUptime: nil, chunks: [FlashPageChunk(timeOffset: nil, audioData: audio)])
+        )
+    }
+
+    private func encodedPackets(frameSizes: [Int]) throws -> [Data] {
+        var error: Int32 = 0
+        guard let encoder = opus_encoder_create(16_000, 1, OPUS_APPLICATION_AUDIO, &error) else {
+            throw NSError(domain: "ConversationCuttingTests", code: Int(error))
+        }
+        defer { opus_encoder_destroy(encoder) }
+        return try frameSizes.enumerated().map { frame, size in
+            let input = (0..<size).map { Float(sin(Double($0 + frame * 7) * .pi * 2 / 32)) * 0.5 }
+            var output = Array(repeating: UInt8.zero, count: OpusDecoder.maximumPacketBytes)
+            let length = opus_encode_float(encoder, input, Int32(size), &output, Int32(output.count))
+            guard length > 0 else { throw NSError(domain: "ConversationCuttingTests", code: Int(length)) }
+            return Data(output.prefix(Int(length)))
+        }
+    }
+
+    private func opusPage(timestamp: UInt64, opus: Data) -> Data {
+        var audio = Data()
+        appendVarint(4 << 3 | 2, to: &audio)
+        appendVarint(UInt64(opus.count), to: &audio)
+        audio.append(opus)
+        appendVarint(10 << 3, to: &audio)
+        appendVarint(1, to: &audio)
+        appendVarint(11 << 3, to: &audio)
+        appendVarint(1, to: &audio)
+
+        var chunk = Data()
+        appendVarint(2 << 3 | 2, to: &chunk)
+        appendVarint(UInt64(audio.count), to: &chunk)
+        chunk.append(audio)
+
+        var page = Data()
+        appendVarint(1 << 3, to: &page)
+        appendVarint(timestamp, to: &page)
+        appendVarint(3 << 3 | 2, to: &page)
+        appendVarint(UInt64(chunk.count), to: &page)
+        page.append(chunk)
+        return page
+    }
+
+    private func appendVarint(_ value: UInt64, to data: inout Data) {
+        var value = value
+        while value >= 0x80 {
+            data.append(UInt8(value & 0x7f) | 0x80)
+            value >>= 7
+        }
+        data.append(UInt8(value))
+    }
+
+    private func makeRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ConversationCuttingTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+}

@@ -1,0 +1,58 @@
+import Foundation
+
+/// The user's cuts and joins of pendant audio, kept beside the library. The vault's pages never change, so
+/// a cut is stored as the key of the page where a new conversation starts (`PendantPageIdentity.stableKey`)
+/// and applied every time pages are assembled into encounters.
+public struct ConversationBoundaries: Sendable, Equatable {
+    private struct Stored: Codable {
+        var splitBefore: [String]
+        var joinBefore: [String]
+    }
+
+    private let fileURL: URL
+    /// Pages where a new conversation always starts.
+    public private(set) var splitBefore: Set<String>
+    /// Pages where the silence-gap rule must not start a new conversation.
+    public private(set) var joinBefore: Set<String>
+
+    public init(fileURL: URL) {
+        self.fileURL = fileURL
+        let stored = (try? JSONDecoder().decode(Stored.self, from: Data(contentsOf: fileURL)))
+        splitBefore = Set(stored?.splitBefore ?? [])
+        joinBefore = Set(stored?.joinBefore ?? [])
+    }
+
+    /// Start a new conversation at these pages.
+    public mutating func split(at keys: [String]) throws {
+        var split = splitBefore, join = joinBefore
+        split.formUnion(keys)
+        join.subtract(keys)
+        try save(split: split, join: join)
+    }
+
+    /// Make these pages continue the conversation before them: undoes a cut of ours, or else overrides the silence gap.
+    public mutating func join(at keys: [String]) throws {
+        var split = splitBefore, join = joinBefore
+        for key in keys {
+            if split.remove(key) == nil { join.insert(key) }
+        }
+        try save(split: split, join: join)
+    }
+
+    private mutating func save(split: Set<String>, join: Set<String>) throws {
+        guard split != splitBefore || join != joinBefore else { return }
+        let data = try JSONEncoder().encode(Stored(splitBefore: split.sorted(), joinBefore: join.sorted()))
+        try data.write(to: fileURL, options: .atomic)
+        splitBefore = split
+        joinBefore = join
+    }
+
+    /// An assembler that applies these cuts and joins.
+    public func assembler(encounterGapMilliseconds: UInt64) -> PendantSessionAssembler {
+        PendantSessionAssembler(
+            encounterGapMilliseconds: encounterGapMilliseconds,
+            forcedSplitKeys: splitBefore,
+            suppressedSplitKeys: joinBefore
+        )
+    }
+}

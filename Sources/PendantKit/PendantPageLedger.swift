@@ -19,6 +19,16 @@ public struct PendantPageIdentity: Codable, Hashable, Sendable {
     }
 }
 
+public extension PendantPageIdentity {
+    /// A short stable name for this page. A recording is recognised across syncs by any of its
+    /// page keys, and conversation cuts are stored as the key of the page where a new one starts.
+    var stableKey: String {
+        let source = "\(deviceID)\u{1F}\(sessionID)\u{1F}\(runID)\u{1F}\(sequence)\u{1F}\(pageIndex)"
+        let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "encounter-\(hash.prefix(24))"
+    }
+}
+
 public enum PendantPageState: String, Codable, Hashable, Sendable {
     case received
     case verified

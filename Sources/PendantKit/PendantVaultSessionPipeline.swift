@@ -43,6 +43,16 @@ public struct PendantSkippedEmptySession: Equatable, Sendable {
 
 /// One encounter that could not be decoded (corrupt packet, decoder limit, etc).
 /// Reported rather than thrown so one bad encounter never blocks the rest of a sync.
+public struct PendantPageAudioOffset: Equatable, Sendable {
+    public let pageKey: String
+    public let startSeconds: Double
+
+    public init(pageKey: String, startSeconds: Double) {
+        self.pageKey = pageKey
+        self.startSeconds = startSeconds
+    }
+}
+
 public struct PendantFailedExport: Equatable, Sendable {
     public let manifestIndex: Int
     public let archiveID: String
@@ -307,13 +317,25 @@ public struct PendantVaultSessionPipeline {
         return try ledger.remove(session.contributions.map(\.identity))
     }
 
+    /// Where each page's audio starts inside its encounter's audio, in seconds. The encounter's audio is
+    /// its pages' Opus packets joined end to end, so an offset is the sum of the packet lengths before it.
+    /// Pages with no audio are left out.
+    public func pageAudioOffsets(forEncounterKey key: String) -> [PendantPageAudioOffset] {
+        guard let session = loadAndAssemble().assembly.sessions.first(where: { Self.pageKeys(for: $0).contains(key) }) else { return [] }
+        var samples = 0
+        var offsets: [PendantPageAudioOffset] = []
+        for contribution in session.contributions {
+            let counts = contribution.encodedOpusBytes.compactMap(OpusDecoder.sampleCount(of:))
+            guard !counts.isEmpty else { continue }
+            offsets.append(PendantPageAudioOffset(pageKey: Self.pageKey(for: contribution.identity), startSeconds: Double(samples) / Double(OpusDecoder.sampleRate)))
+            samples += counts.reduce(0, +)
+        }
+        return offsets
+    }
+
     /// Names one page. An encounter is recognised across syncs by any of its page keys, so
     /// pages that turn up later, even earlier ones, never make it look like a new encounter.
-    static func pageKey(for identity: PendantPageIdentity) -> String {
-        let source = "\(identity.deviceID)\u{1F}\(identity.sessionID)\u{1F}\(identity.runID)\u{1F}\(identity.sequence)\u{1F}\(identity.pageIndex)"
-        let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "encounter-\(hash.prefix(24))"
-    }
+    static func pageKey(for identity: PendantPageIdentity) -> String { identity.stableKey }
 
     /// The key stored on a recording: its first page, as of the sync that imported it.
     static func encounterKey(for session: PendantSessionManifest) -> String {

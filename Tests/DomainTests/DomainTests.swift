@@ -300,4 +300,26 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(groups.map { $0.recordings.count }, [2, 1, 1])
         XCTAssertEqual(groups.count, 4 - 1)
     }
+
+    func testTranscriptCutSplitsByStartTimeAndRebasesLaterPieces() {
+        let segments = [
+            TranscriptSegment(startTime: 0, endTime: 10, text: "a"),
+            TranscriptSegment(startTime: 20, endTime: 30, text: "b"),
+            TranscriptSegment(startTime: 61, endTime: 70, text: "c"),
+            TranscriptSegment(startTime: 90, endTime: 95, text: "d")
+        ]
+        // Cut at 60 s on a page boundary of 59.2 s, and at 20 s exactly on a line, given out of order.
+        let pieces = segments.cut(at: [TranscriptCut(time: 60, audioOffset: 59.2), TranscriptCut(time: 20, audioOffset: 19.5)])
+        XCTAssertEqual(pieces.map { $0.map(\.text) }, [["a"], ["b"], ["c", "d"]])
+        XCTAssertEqual(pieces[1][0].startTime, 0.5, accuracy: 0.001)
+        XCTAssertEqual(pieces[2][0].startTime, 1.8, accuracy: 0.001)
+        XCTAssertEqual(pieces[2][1].endTime, 95 - 59.2, accuracy: 0.001)
+        XCTAssertEqual([TranscriptSegment]().cut(at: [TranscriptCut(time: 5, audioOffset: 5)]).map(\.count), [0, 0])
+    }
+
+    func testPendantEncounterMatchPrefersTheEarliestRecording() {
+        let early = LibraryRecording(title: "early", source: .pendant(deviceName: "P"), startedAt: Date(timeIntervalSince1970: 100), pendantEncounterKey: "k1")
+        let late = LibraryRecording(title: "late", source: .pendant(deviceName: "P"), startedAt: Date(timeIntervalSince1970: 200), pendantEncounterKey: "k2")
+        XCTAssertEqual([late, early].recordingForPendantEncounter(keys: ["k1", "k2"], startedAt: nil)?.title, "early")
+    }
 }

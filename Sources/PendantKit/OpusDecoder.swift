@@ -27,6 +27,16 @@ public enum OpusDecoder {
         case decoderUnavailable(code: Int32)
     }
 
+    /// How many samples a packet decodes to, read from its header without decoding. Nil if it is not valid Opus.
+    public static func sampleCount(of packet: Data) -> Int? {
+        guard !packet.isEmpty else { return nil }
+        let count: Int32 = packet.withUnsafeBytes { bytes in
+            guard let start = bytes.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+            return opus_packet_get_nb_samples(start, Int32(packet.count), Int32(sampleRate))
+        }
+        return count > 0 ? Int(count) : nil
+    }
+
     public static func decode(
         packets: [Data],
         maximumInputBytes: Int = defaultMaximumInputBytes,
