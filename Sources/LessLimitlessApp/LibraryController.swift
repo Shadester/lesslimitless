@@ -45,29 +45,33 @@ final class LibraryController: ObservableObject {
             : await store.search(query)
     }
 
-    func save(_ recording: LibraryRecording) async {
-        guard let store else { return }
-        var updated = recording
-        updated.updatedAt = Date()
-        do {
-            try await store.upsert(updated)
-            await reload()
-        } catch {
-            errorMessage = "Could not save the recording"
-        }
-    }
-
     /// Deletes a recording for good: its audio, its pendant pages in the vault, and the
     /// text. The encounter is remembered as deleted so the pendant cannot send it back.
     /// Saves only the fields the detail page edits, on top of the latest stored recording,
     /// so a stale page can never overwrite a newer transcript, summary or generated title.
     func saveEdits(of id: UUID, title: String, tags: [String], notes: String) async {
-        guard var latest = recordings.first(where: { $0.id == id }),
+        guard let latest = recordings.first(where: { $0.id == id }),
               latest.title != title || latest.tags != tags || latest.notes != notes else { return }
-        latest.title = title
-        latest.tags = tags
-        latest.notes = notes
-        await save(latest)
+        await update(id, failure: "Could not save the recording") {
+            $0.title = title
+            $0.tags = tags
+            $0.notes = notes
+        }
+    }
+
+    /// Changes only the fields `change` touches, on top of the latest stored recording, so a
+    /// slow job or a stale view can't overwrite what another writer (the CLI, a sync) saved.
+    @discardableResult
+    private func update(_ id: UUID, failure: String, _ change: (inout LibraryRecording) -> Void) async -> Bool {
+        guard let store else { return false }
+        do {
+            try await store.update(id: id, change)
+            await reload()
+            return true
+        } catch {
+            errorMessage = failure
+            return false
+        }
     }
 
     func delete(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
@@ -201,17 +205,17 @@ final class LibraryController: ObservableObject {
             if let existing = known.recordingForPendantEncounter(keys: session.pageKeys, startedAt: plausibleStart) {
                 // Audio deleted on purpose: the recording is just its text now. Leave it alone.
                 if existing.mediaRelativePath == nil { continue }
-                var updated = existing
-                updated.pendantEncounterKey = session.encounterKey
                 let grew = existing.mediaRelativePath != relative
-                if grew {
-                    updated.mediaRelativePath = relative
-                    updated.endedAt = ended ?? existing.endedAt
-                    updated.processingState = .captured
-                }
                 guard grew || existing.pendantEncounterKey == nil else { continue }
                 do {
-                    try await store.upsert(updated)
+                    let updated = try await store.update(id: existing.id) { latest in
+                        latest.pendantEncounterKey = session.encounterKey
+                        if grew {
+                            latest.mediaRelativePath = relative
+                            latest.endedAt = ended ?? existing.endedAt
+                            latest.processingState = .captured
+                        }
+                    }
                     if let index = known.firstIndex(where: { $0.id == existing.id }) { known[index] = updated }
                     if grew {
                         importedCount += 1
@@ -296,10 +300,7 @@ final class LibraryController: ObservableObject {
             errorMessage = "Transcription requires a single local audio file"
             return
         }
-        var processing = recording
-        processing.processingState = .processing
-        processing.updatedAt = Date()
-        do { try await store.upsert(processing); await reload() }
+        do { try await store.update(id: recording.id) { $0.processingState = .processing }; await reload() }
         catch { errorMessage = "Could not queue transcription"; return }
 
         let configuredJob = LocalTranscriptionJob(
@@ -314,18 +315,14 @@ final class LibraryController: ObservableObject {
             let result = try await Task.detached(priority: .utility) {
                 try LocalTranscriptionEngine().transcribe(configuredJob)
             }.value
-            var completed = processing
-            completed.transcriptSegments = result.segments
-            completed.language = result.language
-            completed.processingState = .ready
-            completed.updatedAt = Date()
-            try await store.upsert(completed)
+            try await store.update(id: recording.id) {
+                $0.transcriptSegments = result.segments
+                $0.language = result.language
+                $0.processingState = .ready
+            }
             await reload()
         } catch {
-            var failed = processing
-            failed.processingState = .failed
-            failed.updatedAt = Date()
-            try? await store.upsert(failed)
+            _ = try? await store.update(id: recording.id) { $0.processingState = .failed }
             errorMessage = "Transcription failed"
             await reload()
         }
@@ -342,29 +339,29 @@ final class LibraryController: ObservableObject {
         }
         do {
             let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language)
-            var updated = recording
             var artifactText = parsed.summary
             if !parsed.decisions.isEmpty {
                 let decisionsHeading = recording.language == "sv" ? "Beslut" : "Decisions"
                 artifactText += "\n\n\(decisionsHeading):\n" + parsed.decisions.map { "- \($0)" }.joined(separator: "\n")
             }
-            updated.generatedArtifacts.append(LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: artifactText))
-            // Re-summarizing (manual re-click, or after a re-transcribe) reruns this
-            // whole method, so a naive replace would reset every item back to .open.
-            // Carry over completion by matching normalized text against the previous
-            // action items rather than discarding state the user already set.
-            let previouslyCompleted = Set(
-                recording.actionItems.filter { $0.state == .completed }.map { Self.normalizedActionItemText($0.text) }
-            )
-            updated.actionItems = parsed.actionItems.map { item in
-                let state: ActionItemState = previouslyCompleted.contains(Self.normalizedActionItemText(item.text)) ? .completed : .open
-                return ActionItem(text: item.text, owner: item.owner, state: state, recordingID: recording.id)
+            let artifact = LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: artifactText)
+            try await store.update(id: recording.id) { latest in
+                latest.generatedArtifacts.append(artifact)
+                // Re-summarizing (manual re-click, or after a re-transcribe) reruns this
+                // whole method, so a naive replace would reset every item back to .open.
+                // Carry over completion by matching normalized text against the previous
+                // action items rather than discarding state the user already set.
+                let previouslyCompleted = Set(
+                    latest.actionItems.filter { $0.state == .completed }.map { Self.normalizedActionItemText($0.text) }
+                )
+                latest.actionItems = parsed.actionItems.map { item in
+                    let state: ActionItemState = previouslyCompleted.contains(Self.normalizedActionItemText(item.text)) ? .completed : .open
+                    return ActionItem(text: item.text, owner: item.owner, state: state, recordingID: latest.id)
+                }
+                if let title = parsed.title, latest.hasGeneratedTitle {
+                    latest.title = String(title.prefix(80))
+                }
             }
-            if let title = parsed.title, updated.hasGeneratedTitle {
-                updated.title = String(title.prefix(80))
-            }
-            updated.updatedAt = Date()
-            try await store.upsert(updated)
             await reload()
         } catch {
             errorMessage = "Summary generation failed"
@@ -420,10 +417,8 @@ final class LibraryController: ObservableObject {
 
     /// Applies `change` to the action items of the recording that owns `item`, then saves it.
     private func updateActionItems(owning item: ActionItem, _ change: (inout [ActionItem]) -> Void) async {
-        guard let recordingID = item.recordingID,
-              var recording = recordings.first(where: { $0.id == recordingID }) else { return }
-        change(&recording.actionItems)
-        await save(recording)
+        guard let recordingID = item.recordingID else { return }
+        await update(recordingID, failure: "Could not save the recording") { change(&$0.actionItems) }
     }
 
     func toggle(_ item: ActionItem) async {
@@ -448,9 +443,9 @@ final class LibraryController: ObservableObject {
 
     func clearCompletedActionItems() async {
         for recording in recordings where recording.actionItems.contains(where: { $0.state == .completed }) {
-            var updated = recording
-            updated.actionItems.removeAll { $0.state == .completed }
-            await save(updated)
+            await update(recording.id, failure: "Could not save the recording") {
+                $0.actionItems.removeAll { $0.state == .completed }
+            }
         }
     }
 

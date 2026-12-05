@@ -39,6 +39,31 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertEqual(Set(cliView.map(\.id)), [first.id, second.id])
     }
 
+    func testUpdateOnlyChangesTouchedFieldsOfTheLatestCopy() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = try LocalLibraryStore(rootURL: root)
+        let cli = try LocalLibraryStore(rootURL: root)
+        let recording = LibraryRecording(title: "Call", source: .imported)
+        try await app.create(recording)
+
+        // The app starts a long job holding `recording`; meanwhile the CLI edits tags.
+        try await cli.update(id: recording.id) { $0.tags = ["from-cli"] }
+        try await app.update(id: recording.id) { $0.processingState = .ready }
+
+        let latest = await cli.recording(id: recording.id)
+        let merged = try XCTUnwrap(latest)
+        XCTAssertEqual(merged.tags, ["from-cli"])
+        XCTAssertEqual(merged.processingState, .ready)
+
+        do {
+            try await app.update(id: UUID()) { _ in }
+            XCTFail("expected recordingNotFound")
+        } catch {
+            XCTAssertTrue(error is LocalLibraryStoreError)
+        }
+    }
+
     func testUnicodeSearchAndRankingIncludesMatchFields() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

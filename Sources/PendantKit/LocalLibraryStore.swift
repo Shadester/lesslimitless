@@ -116,6 +116,20 @@ public actor LocalLibraryStore {
         }
     }
 
+    /// Applies `change` to the latest stored copy of a recording (stamping `updatedAt`), so
+    /// only the fields `change` touches are written. Prefer this over `upsert` whenever the
+    /// caller's copy may be stale, for example after a long transcription or summary.
+    @discardableResult
+    public func update(id: UUID, _ change: (inout LibraryRecording) -> Void) throws -> LibraryRecording {
+        try locked {
+            guard var recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
+            change(&recording)
+            recording.updatedAt = Date()
+            try applyUpsert(recording)
+            return recording
+        }
+    }
+
     public func delete(id: UUID) throws {
         try locked { try applyDelete(id: id) }
     }
