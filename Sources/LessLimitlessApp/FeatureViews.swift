@@ -32,13 +32,21 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            List(selection: $selectedIDs) {
-                ForEach(sections) { group in
-                    Section(group.title) {
-                        ForEach(group.recordings) { recording in
-                            LibraryRecordingRow(recording: recording).tag(recording.id)
+            Group {
+                // The list is built once the recordings are loaded: created empty and filled a moment later,
+                // its rows were measured too short on first launch (only titles showed, clipped).
+                if library.hasLoaded {
+                    List(selection: $selectedIDs) {
+                        ForEach(sections) { group in
+                            Section(group.title) {
+                                ForEach(group.recordings) { recording in
+                                    LibraryRecordingRow(recording: recording).tag(recording.id)
+                                }
+                            }
                         }
                     }
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .contextMenu(forSelectionType: UUID.self) { ids in
@@ -53,7 +61,7 @@ struct LibraryView: View {
                 }
             }
             .overlay {
-                if recordings.isEmpty {
+                if library.hasLoaded, recordings.isEmpty {
                     ContentUnavailableView(
                         query.isEmpty ? "No local recordings" : "No matching recordings",
                         systemImage: query.isEmpty ? "waveform" : "magnifyingglass",
@@ -236,7 +244,8 @@ private struct LibraryRecordingRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-        }.padding(.vertical, 6)
+        }
+        .padding(.vertical, 6)
     }
 
     /// `.ready` with no transcript segments means transcription ran and found no

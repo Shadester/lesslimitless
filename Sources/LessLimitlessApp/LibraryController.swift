@@ -13,6 +13,8 @@ final class LibraryController: ObservableObject {
     @Published private(set) var transcriptionQueueTotal: Int?
     @Published private(set) var transcriptionQueueCompleted = 0
     private var isProcessingQueue = false
+    /// False until the first read of the library has finished.
+    @Published private(set) var hasLoaded = false
     private var isSyncingPendant = false
     /// True while a split or merge runs; background syncs and the transcription queue wait for it.
     @Published private(set) var isCuttingConversations = false
@@ -31,6 +33,7 @@ final class LibraryController: ObservableObject {
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
         if store != nil { watchLibraryDirectory() }
+        Task { await reload() }
     }
 
     /// Reloads when anything else (the `lesslimitless` CLI) rewrites `library.json`. The store
@@ -61,8 +64,9 @@ final class LibraryController: ObservableObject {
     var libraryFolder: URL { rootURL }
 
     func reload() async {
-        guard let store else { return }
+        guard let store else { hasLoaded = true; return }
         recordings = await store.recordings()
+        hasLoaded = true
     }
 
     func search(_ query: String) async {
