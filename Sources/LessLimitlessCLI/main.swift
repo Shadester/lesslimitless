@@ -242,11 +242,11 @@ func run(_ raw: [String]) async throws {
     let recordings = await store.recordings()
     var wrote = false
 
-    func save(_ recording: LibraryRecording) async throws {
-        var updated = recording
-        updated.updatedAt = Date()
-        try await store.upsert(updated)
+    /// Changes only what `change` touches, on the latest stored copy, under the store's lock.
+    func update(_ id: UUID, _ change: (inout LibraryRecording) -> Void) async throws -> LibraryRecording {
+        let updated = try await store.update(id: id, change)
         wrote = true
+        return updated
     }
 
     switch command {
@@ -291,42 +291,47 @@ func run(_ raw: [String]) async throws {
         try emit(recordings.filter(wanted.matches).sorted { $0.startedAt < $1.startedAt }.map { Summary($0, previewLimit: 600) })
 
     case "edit":
-        var recording = try resolve(args.positional.first, in: recordings)
-        if let title = args.value("title") { recording.title = title }
-        if let notes = args.value("notes") { recording.notes = notes }
-        for extra in args.values("append-notes") { recording.notes += (recording.notes.isEmpty ? "" : "\n") + extra }
-        for tag in args.values("add-tag") where !recording.tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
-            recording.tags.append(tag)
+        let id = try resolve(args.positional.first, in: recordings).id
+        let updated = try await update(id) { recording in
+            if let title = args.value("title") { recording.title = title }
+            if let notes = args.value("notes") { recording.notes = notes }
+            for extra in args.values("append-notes") { recording.notes += (recording.notes.isEmpty ? "" : "\n") + extra }
+            for tag in args.values("add-tag") where !recording.tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                recording.tags.append(tag)
+            }
+            for tag in args.values("remove-tag") { recording.tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame } }
         }
-        for tag in args.values("remove-tag") { recording.tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame } }
-        try await save(recording)
-        try emit(Detail(recording))
+        try emit(Detail(updated))
 
     case "task":
         let rest = Array(args.positional.dropFirst())
         switch args.positional.first {
         case "add":
             guard rest.count >= 2 else { throw CLIError(message: "task add <recording-id> <text>") }
-            var recording = try resolve(rest[0], in: recordings)
-            let item = ActionItem(text: rest.dropFirst().joined(separator: " "), recordingID: recording.id)
-            recording.actionItems.append(item)
-            try await save(recording)
-            try emit(TaskView(item, in: recording))
+            let id = try resolve(rest[0], in: recordings).id
+            let item = ActionItem(text: rest.dropFirst().joined(separator: " "), recordingID: id)
+            let updated = try await update(id) { $0.actionItems.append(item) }
+            try emit(TaskView(item, in: updated))
         case "done", "reopen", "delete", "edit":
             let verb = args.positional.first!
-            var (recording, index) = try findTask(rest.first, in: recordings)
-            switch verb {
-            case "done": recording.actionItems[index].state = .completed
-            case "reopen": recording.actionItems[index].state = .open
-            case "edit":
-                guard rest.count >= 2 else { throw CLIError(message: "task edit <task-id> <text>") }
-                recording.actionItems[index].text = rest.dropFirst().joined(separator: " ")
-            default: break
+            let (owner, index) = try findTask(rest.first, in: recordings)
+            let taskID = owner.actionItems[index].id
+            if verb == "edit", rest.count < 2 { throw CLIError(message: "task edit <task-id> <text>") }
+            var result: ActionItem?
+            let updated = try await update(owner.id) { recording in
+                // Re-find by id: the task may have moved or vanished since it was read.
+                guard let at = recording.actionItems.firstIndex(where: { $0.id == taskID }) else { return }
+                switch verb {
+                case "done": recording.actionItems[at].state = .completed
+                case "reopen": recording.actionItems[at].state = .open
+                case "edit": recording.actionItems[at].text = rest.dropFirst().joined(separator: " ")
+                default: break
+                }
+                result = recording.actionItems[at]
+                if verb == "delete" { recording.actionItems.remove(at: at) }
             }
-            let item = recording.actionItems[index]
-            if verb == "delete" { recording.actionItems.remove(at: index) }
-            try await save(recording)
-            try emit(TaskView(item, in: recording))
+            guard let item = result else { throw CLIError(message: "task no longer exists") }
+            try emit(TaskView(item, in: updated))
         default:
             throw CLIError(message: "task add|done|reopen|delete|edit")
         }

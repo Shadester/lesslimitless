@@ -322,8 +322,10 @@ final class LibraryController: ObservableObject {
             }
             await reload()
         } catch {
-            _ = try? await store.update(id: recording.id) { $0.processingState = .failed }
-            errorMessage = "Transcription failed"
+            if (error as? LocalLibraryStoreError) != .recordingNotFound(recording.id) {
+                _ = try? await store.update(id: recording.id) { $0.processingState = .failed }
+                errorMessage = "Transcription failed"
+            }
             await reload()
         }
     }
@@ -364,7 +366,11 @@ final class LibraryController: ObservableObject {
             }
             await reload()
         } catch {
-            errorMessage = "Summary generation failed"
+            // A recording deleted while the summary was running needs no error.
+            if (error as? LocalLibraryStoreError) != .recordingNotFound(recording.id) {
+                errorMessage = "Summary generation failed"
+            }
+            await reload()
         }
     }
 
