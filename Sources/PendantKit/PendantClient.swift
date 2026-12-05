@@ -192,6 +192,18 @@ public final class PendantClient: NSObject, ObservableObject {
         send(.downloadFlashPages(batch: true, realTime: false))
     }
 
+    /// Requests the stored pages and returns once the stream goes quiet or the
+    /// connection drops. The pendant sends no "done" signal, so this is idle
+    /// detection: ponytail: a pendant slower than `idleThreshold` to start streaming
+    /// returns early; syncing again picks up the rest.
+    public func readStoredPagesUntilIdle() async {
+        requestStoredPages()
+        restartIdleDetection()
+        while !isSyncIdle, state == .ready, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+    }
+
     private func send(_ command: PendantCommand) {
         guard state == .ready,
               let peripheral = connectedPeripheral,

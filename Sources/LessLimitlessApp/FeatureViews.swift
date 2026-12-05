@@ -433,23 +433,24 @@ struct PendantView: View {
                     if client.state == .disabled {
                         Button("Enable Bluetooth") { client.enable() }.buttonStyle(.borderedProminent)
                     } else if client.state == .ready {
-                        Button("Read Stored Pages") { client.requestStoredPages() }.buttonStyle(.borderedProminent)
-                        Button("Sync to Library") {
-                            isSyncingToLibrary = true
-                            syncStatusText = nil
+                        Button("Sync") {
                             Task {
-                                let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant")
-                                if let error = library.errorMessage {
-                                    syncStatusText = error
-                                } else {
-                                    syncStatusText = imported > 0 ? "Synced \(imported) new recording(s)." : "No new recordings to sync."
-                                }
-                                isSyncingToLibrary = false
-                                await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                                isSyncingToLibrary = true
+                                syncStatusText = "Reading pages from the pendant…"
+                                await client.readStoredPagesUntilIdle()
+                                await importToLibrary()
                             }
-                        }.disabled(isSyncingToLibrary)
-                        Button("Refresh Status") { client.requestDeviceStatus() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isSyncingToLibrary)
                         Button("Disconnect") { client.disconnect() }
+                        Menu("Advanced") {
+                            Button("Read Stored Pages Only") { client.requestStoredPages() }
+                            Button("Import to Library Only") { Task { isSyncingToLibrary = true; await importToLibrary() } }
+                                .disabled(isSyncingToLibrary)
+                            Button("Refresh Status") { client.requestDeviceStatus() }
+                        }
+                        .fixedSize()
                     } else {
                         Button("Scan Again") { client.scan() }.buttonStyle(.borderedProminent)
                             .disabled(client.state == .connecting || client.state == .discoveringServices)
@@ -477,6 +478,19 @@ struct PendantView: View {
         case .connecting, .discoveringServices: "Connecting"
         default: "No pendant connected"
         }
+    }
+
+    /// Decodes the vault's pages into Library recordings, then queues transcription.
+    private func importToLibrary() async {
+        syncStatusText = "Importing recordings…"
+        let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant")
+        if let error = library.errorMessage {
+            syncStatusText = error
+        } else {
+            syncStatusText = imported > 0 ? "Synced \(imported) new recording(s)." : "No new recordings to sync."
+        }
+        isSyncingToLibrary = false
+        await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
     }
 
     private var stateLabel: String {
