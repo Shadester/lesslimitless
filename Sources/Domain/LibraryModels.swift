@@ -11,6 +11,10 @@ public enum LibraryProcessingState: String, Codable, CaseIterable, Hashable, Sen
 }
 
 public struct LibraryGeneratedArtifact: Identifiable, Codable, Hashable, Sendable {
+    /// The kind a summary gets once the user has changed its text.
+    public static let editedSummaryKind = "summary · edited by you"
+    public var isEditedByUser: Bool { kind == Self.editedSummaryKind }
+
     public let id: UUID
     public var kind: String
     public var text: String

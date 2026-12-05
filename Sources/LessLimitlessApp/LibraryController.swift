@@ -469,6 +469,26 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Replaces the text of the latest summary with the user's own wording, and marks it as edited so a
+    /// regeneration can ask first. With no summary yet, the text becomes one.
+    func editSummary(of id: UUID, text: String) async {
+        guard let store else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try await store.update(id: id) { latest in
+                if let index = latest.generatedArtifacts.lastIndex(where: { $0.kind.hasPrefix("summary") }) {
+                    latest.generatedArtifacts[index].text = trimmed
+                    latest.generatedArtifacts[index].kind = LibraryGeneratedArtifact.editedSummaryKind
+                } else {
+                    latest.generatedArtifacts.append(LibraryGeneratedArtifact(kind: LibraryGeneratedArtifact.editedSummaryKind, text: trimmed))
+                }
+            }
+            await reload()
+        } catch {
+            errorMessage = "Could not save the summary"
+        }
+    }
+
     func generateSummary(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         guard let store else { return }
         let transcript = recording.transcriptSegments.map { segment in
@@ -481,7 +501,7 @@ final class LibraryController: ObservableObject {
         let activity = begin(.summarizing, recording: recording.id)
         defer { end(activity) }
         do {
-            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language)
+            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language, notes: recording.notes)
             var artifactText = parsed.summary
             if !parsed.decisions.isEmpty {
                 let decisionsHeading = recording.language == "sv" ? "Beslut" : "Decisions"

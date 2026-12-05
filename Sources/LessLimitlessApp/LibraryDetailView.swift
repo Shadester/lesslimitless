@@ -13,6 +13,9 @@ struct LibraryDetailView: View {
     @State private var confirmingDelete = false
     @State private var showingSuggestions = false
     @State private var showEnglish = false
+    @State private var editingSummary = false
+    @State private var summaryDraft = ""
+    @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
     @State private var cutNotice: String?
     @StateObject private var playback = LibraryPlaybackController()
@@ -112,6 +115,13 @@ struct LibraryDetailView: View {
             }
         }
         .focusedSceneValue(\.recordingActions, menuActions)
+        .confirmationDialog(
+            "Replace your edited summary with a new one? Your wording is lost. Put corrections in Notes first and they are used.",
+            isPresented: $confirmingResummarize,
+            titleVisibility: .visible
+        ) {
+            Button("Summarize Again", role: .destructive) { runSummary() }
+        }
         .confirmationDialog(
             "Translate the transcript to English? It is added next to the original, which stays as it is. \(settings.privacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.privacyStatus.text)).")",
             isPresented: $confirmingTranslate,
@@ -224,6 +234,7 @@ struct LibraryDetailView: View {
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Notes").font(.headline)
+            Text("Also given to the summary, so write who is speaking or how names are spelled.").font(.caption).foregroundStyle(.secondary)
             TextField("Tags (comma-separated)", text: Binding(
                 get: { draft.tags.joined(separator: ", ") },
                 set: { draft.tags = $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
@@ -242,9 +253,44 @@ struct LibraryDetailView: View {
 
     private func summaryCard(_ summary: LibraryGeneratedArtifact) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Summary").font(.headline)
-            Text(summary.text).textSelection(.enabled)
-            Text("Generated \(summary.createdAt.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Summary").font(.headline)
+                Spacer()
+                if !editingSummary {
+                    Button("Edit", systemImage: "pencil") {
+                        summaryDraft = summary.text
+                        editingSummary = true
+                    }
+                    .buttonStyle(.borderless)
+                    .labelStyle(.titleAndIcon)
+                    .help("Correct the summary yourself")
+                }
+            }
+            if editingSummary {
+                TextEditor(text: $summaryDraft)
+                    .font(.body)
+                    .frame(minHeight: 120)
+                    .scrollContentBackground(.hidden)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                HStack {
+                    Button("Save") {
+                        editingSummary = false
+                        Task { await library.editSummary(of: draft.id, text: summaryDraft) }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(summaryDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel", role: .cancel) { editingSummary = false }
+                    Spacer()
+                    Text("Summarize Again uses your Notes below, so add corrections there too.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(summary.text).textSelection(.enabled)
+                Text(summary.isEditedByUser
+                     ? "Edited by you"
+                     : "Generated \(summary.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding()
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
@@ -428,7 +474,12 @@ struct LibraryDetailView: View {
         Task { await library.transcribe(draft, job: template) }
     }
 
+    /// Asks first when the current summary is one the user edited, since a new one replaces it.
     private func summarize() {
+        if draft.latestSummary?.isEditedByUser == true { confirmingResummarize = true } else { runSummary() }
+    }
+
+    private func runSummary() {
         guard let backend = settings.summaryBackend else { return }
         Task { await library.generateSummary(draft, backend: backend) }
     }

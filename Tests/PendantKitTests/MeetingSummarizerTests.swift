@@ -16,6 +16,17 @@ final class MeetingSummarizerTests: XCTestCase {
         XCTAssertTrue(prompt.contains("leave \"decisions\" and \"actionItems\" empty"))
     }
 
+    func testPromptAvoidsGuessingGenderAndPassesTheUsersNotes() async throws {
+        XCTAssertTrue(MeetingSummarizer.systemPrompt(language: "sv").contains("Do not assume the gender"))
+        XCTAssertFalse(MeetingSummarizer.systemPrompt(language: "sv").contains("user wrote these notes"))
+        XCTAssertFalse(MeetingSummarizer.systemPrompt(language: "sv", notes: "  \n ").contains("user wrote these notes"))
+
+        let backend = CapturingSummaryBackend()
+        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hej", language: "sv", notes: "The speaker is a man called Erik.")
+        XCTAssertTrue(backend.capturedSystem?.contains("The speaker is a man called Erik.") ?? false)
+        XCTAssertTrue(backend.capturedSystem?.contains("Treat them as correct") ?? false)
+    }
+
     func testSystemPromptFallsBackToTranscriptLanguageWhenUnknown() async throws {
         let backend = CapturingSummaryBackend()
         _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hello", language: nil)
