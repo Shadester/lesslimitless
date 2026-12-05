@@ -96,6 +96,11 @@ rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$FRAMEWORKS"
 cp "$BIN_DIR/$EXECUTABLE" "$CONTENTS/MacOS/$EXECUTABLE"
 cp "$ROOT/Resources/Info.plist" "$CONTENTS/Info.plist"
+# Icon Composer bundle -> Assets.car (macOS 26 icon) plus a fallback AppIcon.icns.
+xcrun actool "$ROOT/Resources/AppIcon.icon" --compile "$CONTENTS/Resources" \
+  --platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
+  --output-partial-info-plist "$DIST/icon-partial.plist" >/dev/null
+rm -f "$DIST/icon-partial.plist"
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 
 if [[ -n "$VERSION" ]]; then /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$CONTENTS/Info.plist"; fi
