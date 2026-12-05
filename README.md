@@ -29,7 +29,7 @@ Less Limitless connects to the pendant directly over Bluetooth Low Energy, store
 
 ### macOS app
 
-- macOS 14+
+- macOS 26+
 - Xcode 15+ / Swift 5.9+
 - [libopus](https://opus-codec.org/):
 

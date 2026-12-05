@@ -37,7 +37,7 @@ targets.append(.executableTarget(
 
 let package = Package(
     name: "LessLimitless",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("26.0")],
     products: products,
     dependencies: [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0")],
     targets: targets
