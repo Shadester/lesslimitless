@@ -59,6 +59,51 @@ final class LocalLibraryStoreTests: XCTestCase {
         }
     }
 
+    func testRemoveMediaKeepsTheTextAndRemovesTheWholeExportFolder() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let exportDir = root.appendingPathComponent("PendantAudio/pendant-abc.wav.export")
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        try Data([1]).write(to: exportDir.appendingPathComponent("audio.wav"))
+        try Data([2]).write(to: exportDir.appendingPathComponent("manifest.json"))
+        let store = try LocalLibraryStore(rootURL: root)
+        let recording = LibraryRecording(
+            title: "Keep my words", source: .pendant(deviceName: "Pendant"),
+            mediaRelativePath: "PendantAudio/pendant-abc.wav.export/audio.wav",
+            notes: "notes stay",
+            transcriptSegments: [TranscriptSegment(startTime: 0, endTime: 1, text: "hello")]
+        )
+        try await store.upsert(recording)
+
+        try await store.removeMedia(id: recording.id, pendantEncounterKey: "encounter-1")
+
+        let storedKept = await store.recording(id: recording.id)
+        let kept = try XCTUnwrap(storedKept)
+        XCTAssertNil(kept.mediaRelativePath)
+        XCTAssertEqual(kept.pendantEncounterKey, "encounter-1")
+        XCTAssertEqual(kept.notes, "notes stay")
+        XCTAssertEqual(kept.transcriptSegments.map(\.text), ["hello"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: exportDir.path), "a manifest without audio would break the next sync")
+        // Reloading proves it was persisted, not just held in memory.
+        let reloaded = try LocalLibraryStore(rootURL: root)
+        let reloadedRecording = await reloaded.recording(id: recording.id)
+        XCTAssertNil(reloadedRecording?.mediaRelativePath)
+    }
+
+    func testDeleteAlsoRemovesThePendantExportFolder() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let exportDir = root.appendingPathComponent("PendantAudio/pendant-xyz.wav.export")
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        try Data([1]).write(to: exportDir.appendingPathComponent("audio.wav"))
+        try Data([2]).write(to: exportDir.appendingPathComponent("manifest.json"))
+        let store = try LocalLibraryStore(rootURL: root)
+        let recording = LibraryRecording(title: "Gone", source: .pendant(deviceName: "Pendant"), mediaRelativePath: "PendantAudio/pendant-xyz.wav.export/audio.wav")
+        try await store.upsert(recording)
+        try await store.delete(id: recording.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: exportDir.path))
+    }
+
     /// `actionItems` and `language` postdate recordings already saved to disk.
     /// This writes a v1 `library.json` with neither key at all — the shape
     /// every pre-existing install has on disk — and asserts it still loads

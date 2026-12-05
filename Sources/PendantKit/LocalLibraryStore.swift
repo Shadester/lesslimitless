@@ -102,9 +102,42 @@ public actor LocalLibraryStore {
             throw error
         }
         if let trashedURL { try? FileManager.default.removeItem(at: trashedURL) }
+        if let path = recording.mediaRelativePath, let mediaURL = try? ownedMediaURL(for: path) {
+            Self.removeExportDirectory(of: mediaURL)
+        }
     }
 
     public func delete(_ id: UUID) throws { try delete(id: id) }
+
+    /// Permanently deletes a recording's media file but keeps the recording: transcript,
+    /// summary, tasks, notes and tags stay. The record is saved first, so a failed save
+    /// deletes nothing. `pendantEncounterKey` is adopted if the recording has none yet.
+    public func removeMedia(id: UUID, pendantEncounterKey: String? = nil) throws {
+        guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
+        guard let path = recording.mediaRelativePath else { return }
+        let mediaURL = try ownedMediaURL(for: path)
+        var updated = recording
+        updated.mediaRelativePath = nil
+        updated.updatedAt = Date()
+        if updated.pendantEncounterKey == nil { updated.pendantEncounterKey = pendantEncounterKey }
+        records[id] = updated
+        do {
+            try persist()
+        } catch {
+            records[id] = recording
+            throw error
+        }
+        try? FileManager.default.removeItem(at: mediaURL)
+        Self.removeExportDirectory(of: mediaURL)
+    }
+
+    /// Pendant audio lives in `<id>.wav.export/` beside a manifest. Removing only the WAV
+    /// leaves a manifest without audio, which makes every later sync fail to re-export
+    /// that encounter, so the whole export folder goes.
+    private static func removeExportDirectory(of mediaURL: URL) {
+        let directory = mediaURL.deletingLastPathComponent()
+        if directory.lastPathComponent.hasSuffix(".wav.export") { try? FileManager.default.removeItem(at: directory) }
+    }
 
     /// Returns the safe on-disk location for a recording's media, if it has one.
     public func mediaURL(for recording: LibraryRecording) throws -> URL? {

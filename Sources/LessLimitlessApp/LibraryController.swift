@@ -16,11 +16,13 @@ final class LibraryController: ObservableObject {
 
     private let rootURL: URL
     private let store: LocalLibraryStore?
+    private var deletedEncounters: DeletedEncounterRegistry
 
     init() {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LessLimitless", isDirectory: true)
         rootURL = root
+        deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
     }
@@ -49,13 +51,34 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    func delete(_ recording: LibraryRecording) async {
+    /// Deletes a recording for good: its audio, its pendant pages in the vault, and the
+    /// text. The encounter is remembered as deleted so the pendant cannot send it back.
+    func delete(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
         guard let store else { return }
+        // Pages first: deleting the recording first and failing here would let the next
+        // sync rebuild it from the vault.
+        await forgetPendantData(of: [recording], encounterGapMilliseconds: encounterGapMilliseconds)
         do {
             try await store.delete(id: recording.id)
             await reload()
         } catch {
             errorMessage = "Could not delete the recording"
+        }
+    }
+
+    /// Deletes only a recording's audio and its pendant pages in the vault. Transcript,
+    /// summary, tasks, notes and tags stay, and later syncs leave the recording alone.
+    func deleteAudio(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
+        guard let store, recording.mediaRelativePath != nil else { return }
+        guard let keys = await purgeVaultPages(of: [recording], encounterGapMilliseconds: encounterGapMilliseconds) else {
+            errorMessage = "Could not remove this recording's pendant pages, so its audio was kept"
+            return
+        }
+        do {
+            try await store.removeMedia(id: recording.id, pendantEncounterKey: keys.first)
+            await reload()
+        } catch {
+            errorMessage = "Could not delete the audio"
         }
     }
 
@@ -66,11 +89,13 @@ final class LibraryController: ObservableObject {
     // fine at this size (26 KB). Batch it in LocalLibraryStore if libraries
     // ever get large.
     @discardableResult
-    func deleteRecordings(ids: Set<UUID>) async -> Int {
+    func deleteRecordings(ids: Set<UUID>, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
         guard let store else { return 0 }
+        let doomed = recordings.filter { ids.contains($0.id) }
+        await forgetPendantData(of: doomed, encounterGapMilliseconds: encounterGapMilliseconds)
         var count = 0
         var failures = 0
-        for recording in recordings where ids.contains(recording.id) {
+        for recording in doomed {
             do {
                 try await store.delete(id: recording.id)
                 count += 1
@@ -83,6 +108,39 @@ final class LibraryController: ObservableObject {
         }
         await reload()
         return count
+    }
+
+    private var vaultRootURL: URL { rootURL.appendingPathComponent("RawPageVault", isDirectory: true) }
+
+    /// Permanently removes the vault pages behind pendant recordings and returns their
+    /// encounter keys, or nil if the vault could not be opened or a removal failed.
+    /// Recordings imported before encounter keys existed are found by their start time.
+    private func purgeVaultPages(of recordings: [LibraryRecording], encounterGapMilliseconds: UInt64) async -> [String]? {
+        let pendant = recordings.filter { if case .pendant = $0.source { return true } else { return false } }
+        guard !pendant.isEmpty else { return [] }
+        let vaultRootURL = vaultRootURL
+        return await Task.detached(priority: .utility) { () -> [String]? in
+            guard let pipeline = try? PendantVaultSessionPipeline(
+                vaultRootURL: vaultRootURL,
+                assembler: PendantSessionAssembler(encounterGapMilliseconds: encounterGapMilliseconds)
+            ) else { return nil }
+            var keys: [String] = []
+            for recording in pendant {
+                guard let key = recording.pendantEncounterKey ?? pipeline.encounterKey(startingAt: recording.startedAt) else { continue }
+                do { try pipeline.removePages(forEncounterKey: key) } catch { return nil }
+                keys.append(key)
+            }
+            return keys
+        }.value
+    }
+
+    /// Removes the vault pages of deleted pendant recordings and remembers the encounters,
+    /// so a sync cannot rebuild them from pages the pendant sends again.
+    private func forgetPendantData(of recordings: [LibraryRecording], encounterGapMilliseconds: UInt64) async {
+        let purged = await purgeVaultPages(of: recordings, encounterGapMilliseconds: encounterGapMilliseconds)
+        if purged == nil { errorMessage = "Could not remove all pendant pages from the vault" }
+        let keys = Set((purged ?? []) + recordings.compactMap(\.pendantEncounterKey))
+        try? deletedEncounters.insert(Array(keys))
     }
 
     func mediaURL(for recording: LibraryRecording) async -> URL? {
@@ -98,6 +156,7 @@ final class LibraryController: ObservableObject {
         guard let store else { return 0 }
         let vaultRootURL = rootURL.appendingPathComponent("RawPageVault", isDirectory: true)
         let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
+        let deletedKeys = deletedEncounters.keys
         let report: PendantLibrarySyncReport
         do {
             report = try await Task.detached(priority: .utility) {
@@ -105,7 +164,7 @@ final class LibraryController: ObservableObject {
                     vaultRootURL: vaultRootURL,
                     assembler: PendantSessionAssembler(encounterGapMilliseconds: encounterGapMilliseconds)
                 )
-                return try pipeline.exportToLibrary(wavRootURL: wavRootURL)
+                return try pipeline.exportToLibrary(wavRootURL: wavRootURL, skippingEncounterKeys: deletedKeys)
             }.value
         } catch {
             errorMessage = "Could not sync pendant pages to the library"
@@ -123,6 +182,8 @@ final class LibraryController: ObservableObject {
             // audio archive has a new ID, but it is still one recording. Update it in place
             // (keeping notes, tags, title and tasks) and re-transcribe the longer audio.
             if let existing = known.recordingForPendantEncounter(key: session.encounterKey, startedAt: plausibleStart) {
+                // Audio deleted on purpose: the recording is just its text now. Leave it alone.
+                if existing.mediaRelativePath == nil { continue }
                 var updated = existing
                 updated.pendantEncounterKey = session.encounterKey
                 let grew = existing.mediaRelativePath != relative

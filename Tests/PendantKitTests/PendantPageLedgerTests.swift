@@ -59,6 +59,34 @@ final class PendantPageLedgerTests: XCTestCase {
         XCTAssertTrue(reloaded.permitsDeviceCleanup(for: identity))
     }
 
+    func testRemoveDeletesOnlyTheNamedPagesAndSurvivesReload() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let keep = PendantPageIdentity(deviceID: "device", sessionID: "session", runID: "run", sequence: 1, pageIndex: 1)
+        let drop = PendantPageIdentity(deviceID: "device", sessionID: "session", runID: "run", sequence: 2, pageIndex: 2)
+        try ledger.ingest(Data([1]), for: keep)
+        try ledger.ingest(Data([2]), for: drop)
+        let dropURL = try ledger.rawPageURL(for: drop)
+
+        XCTAssertEqual(try ledger.remove([drop, drop]), 1, "a page already gone counts as nothing removed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropURL.path))
+        XCTAssertNil(ledger.record(for: drop))
+        XCTAssertNotNil(ledger.record(for: keep))
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).records.map(\.identity), [keep])
+    }
+
+    func testRemoveRejectsUnsafeIdentitiesBeforeTouchingAnything() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let good = PendantPageIdentity(deviceID: "device", sessionID: "session", runID: "run", sequence: 1, pageIndex: 1)
+        try ledger.ingest(Data([1]), for: good)
+        let unsafe = PendantPageIdentity(deviceID: "..", sessionID: "session", runID: "run", sequence: 1, pageIndex: 1)
+        XCTAssertThrowsError(try ledger.remove([good, unsafe]))
+        XCTAssertNotNil(ledger.record(for: good))
+    }
+
     func testUnsafeIdentityCannotEscapeVault() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

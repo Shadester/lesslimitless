@@ -130,13 +130,13 @@ struct LibraryView: View {
                 }
             }
             .confirmationDialog(
-                "Delete \(selectedIDs.count) selected recording(s)?",
+                "Delete \(selectedIDs.count) selected recording(s)? Their audio, stored pendant pages, transcripts, summaries and tasks are removed permanently. This can't be undone.",
                 isPresented: $showingDeleteSelectionConfirmation,
                 titleVisibility: .visible
             ) {
                 Button("Delete \(selectedIDs.count) Selected", role: .destructive) {
                     Task {
-                        await library.deleteRecordings(ids: selectedIDs)
+                        await library.deleteRecordings(ids: selectedIDs, encounterGapMilliseconds: settings.encounterGapMilliseconds)
                         selectedIDs.removeAll()
                         isSelecting = false
                     }

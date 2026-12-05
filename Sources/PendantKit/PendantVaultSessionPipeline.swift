@@ -132,7 +132,8 @@ public struct PendantVaultSessionPipelineReport: Equatable, Sendable {
 }
 
 /// Loads persisted raw pages, verifies them again, and creates immutable Opus archives.
-/// It never acknowledges, deletes, or otherwise modifies the raw page vault.
+/// It never acknowledges the pendant. It modifies the raw page vault only through
+/// `removePages`, for a deletion the user approved.
 public struct PendantVaultSessionPipeline {
     private let ledger: PendantPageLedger
     private let parser: FlashPageParser
@@ -184,13 +185,15 @@ public struct PendantVaultSessionPipeline {
     }
 
     /// Decodes archives below the caller-owned root into playable WAV sessions, ready for library import.
-    public func exportToLibrary(wavRootURL: URL) throws -> PendantLibrarySyncReport {
+    public func exportToLibrary(wavRootURL: URL, skippingEncounterKeys: Set<String> = []) throws -> PendantLibrarySyncReport {
         let loaded = loadAndAssemble()
         let exporter = try DecodedSessionExporter(rootURL: wavRootURL)
         var exported: [PendantLibraryExportedSession] = []
         var skipped: [PendantSkippedEmptySession] = []
         var failed: [PendantFailedExport] = []
         for session in loaded.assembly.sessions {
+            // Encounters the user deleted must not be decoded again from pages the pendant re-sent.
+            if skippingEncounterKeys.contains(Self.encounterKey(for: session)) { continue }
             let archiveID = try Self.archiveID(for: session, ledger: ledger)
             do {
                 let export = try exporter.export(session, sessionID: archiveID)
@@ -280,6 +283,23 @@ public struct PendantVaultSessionPipeline {
         let source = "\(deviceID)\u{1F}\(sessionID)\u{1F}\(runID)\u{1F}\(manifestIndex)"
         let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
         return "pendant-\(hash.prefix(24))"
+    }
+
+    /// The key of the vault encounter whose first page was recorded at `date`: how a
+    /// recording imported before encounter keys existed finds its pages.
+    public func encounterKey(startingAt date: Date) -> String? {
+        loadAndAssemble().assembly.sessions.first { session in
+            guard let first = session.contributions.compactMap(\.timestamp).min() else { return false }
+            return Date(timeIntervalSince1970: Double(first) / 1_000) == date
+        }.map(Self.encounterKey(for:))
+    }
+
+    /// Permanently removes every vault page of one encounter. Only for an explicit,
+    /// user-approved deletion; see `PendantPageLedger.remove`. Returns the pages removed.
+    @discardableResult
+    public func removePages(forEncounterKey key: String) throws -> Int {
+        guard let session = loadAndAssemble().assembly.sessions.first(where: { Self.encounterKey(for: $0) == key }) else { return 0 }
+        return try ledger.remove(session.contributions.map(\.identity))
     }
 
     /// The encounter's first page never changes as later pages are appended, so it names

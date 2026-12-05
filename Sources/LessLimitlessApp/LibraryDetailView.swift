@@ -7,6 +7,8 @@ struct LibraryDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: LibraryRecording
     @State private var detailsExpanded = false
+    @State private var confirmingDeleteAudio = false
+    @State private var confirmingDelete = false
     @StateObject private var playback = LibraryPlaybackController()
 
     private var isWorking: Bool { library.transcribingID == draft.id }
@@ -26,15 +28,40 @@ struct LibraryDetailView: View {
             }
             .padding()
         }
-        .safeAreaInset(edge: .bottom) { playerBar }
+        .safeAreaInset(edge: .bottom) { if draft.mediaRelativePath != nil { playerBar } }
         .navigationTitle(draft.title)
         .toolbar {
             ToolbarItemGroup {
                 if isWorking { ProgressView().controlSize(.small) }
-                Button("Transcribe") { transcribe() }.disabled(settings.transcriptionJobTemplate == nil || isWorking)
+                Button("Transcribe") { transcribe() }.disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
                 Button("Summarize") { summarize() }.disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
                 Button("Save") { Task { await library.save(draft) } }
-                Button("Delete", role: .destructive) { Task { await library.delete(draft); dismiss() } }
+                Button("Delete Audio") { confirmingDeleteAudio = true }
+                    .disabled(draft.mediaRelativePath == nil || isWorking)
+                Button("Delete", role: .destructive) { confirmingDelete = true }
+            }
+        }
+        .confirmationDialog(
+            "Delete this recording's audio? The audio and its stored pendant pages are removed permanently. The transcript, summary, tasks and notes stay. This can't be undone.",
+            isPresented: $confirmingDeleteAudio,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Audio", role: .destructive) {
+                playback.stop()
+                Task { await library.deleteAudio(draft, encounterGapMilliseconds: settings.encounterGapMilliseconds) }
+            }
+        }
+        .confirmationDialog(
+            "Delete this recording? Its audio, stored pendant pages, transcript, summary and tasks are removed permanently. This can't be undone.",
+            isPresented: $confirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Recording", role: .destructive) {
+                playback.stop()
+                Task {
+                    await library.delete(draft, encounterGapMilliseconds: settings.encounterGapMilliseconds)
+                    dismiss()
+                }
             }
         }
         .task {
@@ -57,6 +84,7 @@ struct LibraryDetailView: View {
         var parts = [draft.source.displayName]
         if let duration = draft.duration { parts.append(duration.formattedDuration) }
         parts.append(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
+        if draft.mediaRelativePath == nil { parts.append("Audio deleted") }
         return parts.joined(separator: " · ")
     }
 

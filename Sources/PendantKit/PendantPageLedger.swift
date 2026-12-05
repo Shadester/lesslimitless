@@ -53,7 +53,8 @@ public enum PendantPageLedgerError: Error, Equatable, Sendable {
     case invalidLedger
 }
 
-/// A dependency-free, append-only vault for raw pendant pages. It deliberately has no ACK or deletion API.
+/// A dependency-free, append-only vault for raw pendant pages. It has no ACK API, and the only way
+/// to delete is `remove`, which exists for the user's explicit "delete audio" / "delete recording".
 public final class PendantPageLedger {
     private struct Document: Codable {
         let version: Int
@@ -138,6 +139,27 @@ public final class PendantPageLedger {
             throw error
         }
         return .stored(record)
+    }
+
+    /// Permanently removes pages and their raw files. Only for an explicit, user-approved
+    /// deletion: it is the one operation that destroys vault data. The ledger entry goes
+    /// first, so a failure leaves orphan files at worst, never a record without its page.
+    @discardableResult
+    public func remove(_ identities: [PendantPageIdentity]) throws -> Int {
+        for identity in identities { try Self.validate(identity) }
+        lock.lock(); defer { lock.unlock() }
+        let before = recordsByIdentity
+        var removed: [PendantPageIdentity] = []
+        for identity in identities where recordsByIdentity.removeValue(forKey: identity) != nil { removed.append(identity) }
+        guard !removed.isEmpty else { return 0 }
+        do {
+            try persist()
+        } catch {
+            recordsByIdentity = before
+            throw error
+        }
+        for identity in removed { try? FileManager.default.removeItem(at: rawURL(for: identity)) }
+        return removed.count
     }
 
     public func markVerified(_ identity: PendantPageIdentity, rawPageHash: String, audioHash: String) throws {
