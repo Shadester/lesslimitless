@@ -444,7 +444,7 @@ final class LibraryController: ObservableObject {
             if !segments.isEmpty {
                 setStage("Telling speakers apart", for: activity)
                 if let spans = try? await SpeakerDiarizer.spans(in: mediaURL), !spans.isEmpty {
-                    segments = segments.assigningSpeakers(spans)
+                    segments = segments.droppingUnvoiced(spans).assigningSpeakers(spans)
                 }
                 setStage(nil, for: activity)
             }

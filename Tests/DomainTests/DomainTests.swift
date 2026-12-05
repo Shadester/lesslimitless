@@ -50,6 +50,18 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(labelled.map(\.text), ["a", "b", "c", "d"])
     }
 
+    func testLongUnvoicedRunsAreDroppedButIsolatedShortLinesAreKept() {
+        let junk = [
+            TranscriptSegment(startTime: 0, endTime: 30, text: "Tack till elever och personal."),
+            TranscriptSegment(startTime: 30, endTime: 60, text: "Det är en bra.")
+        ]
+        let real = TranscriptSegment(startTime: 330, endTime: 340, text: "Hej Erik")
+        let shortMiss = TranscriptSegment(startTime: 345, endTime: 346, text: "Ja.")
+        let spans = [SpeakerSpan(id: "a", start: 331, end: 339), SpeakerSpan(id: "a", start: 350, end: 360)]
+        XCTAssertEqual((junk + [real, shortMiss]).droppingUnvoiced(spans), [real, shortMiss])
+        XCTAssertEqual(junk.droppingUnvoiced(spans), junk, "never remove everything")
+    }
+
     func testWordsAreGroupedIntoLinesAtSentenceEndsAndPauses() {
         func word(_ text: String, _ start: Double) -> TimedWord { TimedWord(word: text, start: start, end: start + 0.4) }
         let words = [word("Hej", 0), word("där.", 0.5), word("Hur", 1.0), word("mår", 1.5), word("du", 5.0), word("idag?", 5.5)]

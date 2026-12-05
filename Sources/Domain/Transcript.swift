@@ -158,6 +158,29 @@ public struct SpeakerSpan: Hashable, Sendable {
 }
 
 extension Array where Element == TranscriptSegment {
+    /// Drops long stretches of text that no voice overlaps. On noise, music or silence whisper writes text anyway
+    /// ("Tack till elever och personal...", subtitle credits, a phrase repeated every 30 seconds); the speaker
+    /// detector is a separate judge of where anyone talks, and finds nobody there. Only a run of consecutive
+    /// segments at least `minimumRun` seconds long counts: the detector also misses the odd real "ja" or "mm" in
+    /// a conversation, and those short, isolated lines are kept. When this would remove everything, the spans and
+    /// the transcript disagree too much to trust, so nothing is removed.
+    public func droppingUnvoiced(_ spans: [SpeakerSpan], minimumRun: TimeInterval = 20) -> [TranscriptSegment] {
+        func voiced(_ segment: TranscriptSegment) -> Bool {
+            spans.contains { Swift.min(segment.endTime, $0.end) - Swift.max(segment.startTime, $0.start) > 0 }
+        }
+        var kept: [TranscriptSegment] = []
+        var run: [TranscriptSegment] = []
+        func endRun() {
+            if let first = run.first, let last = run.last, last.endTime - first.startTime < minimumRun { kept += run }
+            run = []
+        }
+        for segment in self {
+            if voiced(segment) { endRun(); kept.append(segment) } else { run.append(segment) }
+        }
+        endRun()
+        return kept.isEmpty ? self : kept
+    }
+
     /// Gives each segment the voice that overlaps it most, named "Speaker 1", "Speaker 2", ... in order of first
     /// appearance. A segment no voice overlaps keeps no speaker.
     public func assigningSpeakers(_ spans: [SpeakerSpan]) -> [TranscriptSegment] {
