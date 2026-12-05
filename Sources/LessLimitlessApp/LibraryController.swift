@@ -13,6 +13,8 @@ final class LibraryController: ObservableObject {
     @Published private(set) var transcriptionQueueTotal: Int?
     @Published private(set) var transcriptionQueueCompleted = 0
     private var isProcessingQueue = false
+    private var directoryWatcher: DispatchSourceFileSystemObject?
+    private var reloadTask: Task<Void, Never>?
 
     private let rootURL: URL
     private let store: LocalLibraryStore?
@@ -25,11 +27,30 @@ final class LibraryController: ObservableObject {
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
-        // The `lesslimitless` CLI edits the same library file and posts this when it does.
-        DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("LessLimitless.libraryChanged"), object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in await self?.reload() }
+        if store != nil { watchLibraryDirectory() }
+    }
+
+    /// Reloads when anything else (the `lesslimitless` CLI) rewrites `library.json`. The store
+    /// replaces the file atomically, so a watch on the file itself would go stale; the
+    /// directory sees every replacement. Our own saves trigger a harmless extra reload.
+    private func watchLibraryDirectory() {
+        let descriptor = open(rootURL.path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor in self?.scheduleReload() }
+        }
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        directoryWatcher = source
+    }
+
+    private func scheduleReload() {
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            await self?.reload()
         }
     }
 

@@ -1,9 +1,6 @@
 import Domain
 import Foundation
 import PendantKit
-#if canImport(AppKit)
-import AppKit
-#endif
 
 // lesslimitless: read and edit the Less Limitless library. JSON on stdout, errors on stderr.
 
@@ -240,12 +237,10 @@ func run(_ raw: [String]) async throws {
     let args = try Arguments(Array(raw.dropFirst()))
     let store = try LocalLibraryStore(rootURL: root)
     let recordings = await store.recordings()
-    var wrote = false
 
     /// Changes only what `change` touches, on the latest stored copy, under the store's lock.
     func update(_ id: UUID, _ change: (inout LibraryRecording) -> Void) async throws -> LibraryRecording {
         let updated = try await store.update(id: id, change)
-        wrote = true
         return updated
     }
 
@@ -339,13 +334,6 @@ func run(_ raw: [String]) async throws {
     default:
         throw CLIError(message: "unknown command '\(command)'\n\n\(usage)")
     }
-
-    #if canImport(AppKit)
-    if wrote {
-        DistributedNotificationCenter.default().postNotificationName(
-            Notification.Name("LessLimitless.libraryChanged"), object: nil, userInfo: nil, deliverImmediately: true)
-    }
-    #endif
 }
 
 do {
