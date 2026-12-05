@@ -416,28 +416,30 @@ Speaker diarization is not an MVP promise. Keep optional speaker labels in the s
 
 ## 15. Delivery phases
 
+**Current focus (2026-12-05):** Phases 0–5 are built. Work now is closing gaps: export, library filters, menu-bar companion, first-run flow, sandbox and privacy report. Hardware validation and notarization follow.
+
 ### Phase 0 — Protocol fixture harness — **implemented; hardware validation pending**
 
 - Wire framing, bounded decoding, fixture tests, raw-page persistence, and safe command subset are implemented.
 - Remaining: capture sanitized hardware traces and confirm pairing/download/reconnect against owned pendant firmware.
 
-### Phase 1 — Safe pendant library — **implemented core; macOS validation pending**
+### Phase 1 — Safe pendant library — **implemented; device-data validation pending**
 
 - Durable page ledger, hash verification, session assembly, packet-stream archive, Opus/WAV export, and Library UI/detail workflows are implemented.
 - Pendant exports now register in the library automatically, with opt-in post-sync storage freeing.
 - Remaining: verify on actual device data.
 
-### Phase 2 — Mac capture — **implemented source; macOS validation pending**
+### Phase 2 — Mac capture — **implemented; mixing and validation pending**
 
 - Screen/system/app capture, optional microphone track, segmented CAF recovery, M4A finalization, library registration, and playback controls are implemented.
 - Record tab is optional (Settings). Remaining: real permission, device-change, long-recording, and audio-quality validation; microphone/screen mixing is not yet implemented.
 
-### Phase 3 — Local transcription and search — **implemented core; UX hardening pending**
+### Phase 3 — Local transcription and search — **implemented; job queue, chunking and filters pending**
 
 - Local whisper.cpp-compatible runner, timeout/cancellation, timestamp parsing, durable transcript storage, detail action, and local token search are implemented.
 - Model download on demand and automatic pendant transcription are done. Remaining: persistent job queue, long-audio chunking, and macOS runtime tests.
 
-### Phase 4 — Optional intelligence — **implemented core; release validation pending**
+### Phase 4 — Optional intelligence — **implemented; provenance and audit UI pending**
 
 - Explicit OpenAI-compatible text provider, endpoint policy, redirect blocking, Keychain key storage, Settings UI, and persisted summary artifacts are implemented.
 - Claude/Codex CLI backends, action-item schema and Tasks UI are done. Remaining: live provider validation, provenance display, and consent/audit report.
