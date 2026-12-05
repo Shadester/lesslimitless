@@ -44,6 +44,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
     /// "en"), whether auto-detected or forced. Nil until transcribed.
     public var language: String?
+    /// Stable identity of the pendant encounter this recording came from. An encounter
+    /// keeps growing across syncs while its audio archive ID changes with every added
+    /// page, so this is what lets a later sync update the recording instead of
+    /// importing a longer duplicate. Nil for non-pendant recordings and ones imported
+    /// before this existed.
+    public var pendantEncounterKey: String?
 
     public init(
         id: UUID = UUID(),
@@ -60,7 +66,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         transcriptSegments: [TranscriptSegment] = [],
         generatedArtifacts: [LibraryGeneratedArtifact] = [],
         actionItems: [ActionItem] = [],
-        language: String? = nil
+        language: String? = nil,
+        pendantEncounterKey: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -77,11 +84,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.generatedArtifacts = generatedArtifacts
         self.actionItems = actionItems
         self.language = language
+        self.pendantEncounterKey = pendantEncounterKey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, generatedArtifacts, actionItems, language
+        case processingState, notes, tags, transcriptSegments, generatedArtifacts, actionItems, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -105,7 +113,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             transcriptSegments: try values.decode([TranscriptSegment].self, forKey: .transcriptSegments),
             generatedArtifacts: try values.decode([LibraryGeneratedArtifact].self, forKey: .generatedArtifacts),
             actionItems: try values.decodeIfPresent([ActionItem].self, forKey: .actionItems) ?? [],
-            language: try values.decodeIfPresent(String.self, forKey: .language)
+            language: try values.decodeIfPresent(String.self, forKey: .language),
+            pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey)
         )
     }
 
@@ -212,5 +221,20 @@ public struct LibrarySearchResult: Hashable, Sendable {
         self.recording = recording
         self.score = score
         self.matchedFields = matchedFields
+    }
+}
+
+extension Collection where Element == LibraryRecording {
+    /// The recording an exported pendant encounter already belongs to, if an earlier
+    /// sync imported it. Matches by `key`. Recordings imported before keys existed have
+    /// none, so those match by an identical start time instead; when several do (the
+    /// duplicates this fixes), the longest one wins so it is the one that keeps growing.
+    public func recordingForPendantEncounter(key: String, startedAt: Date?) -> LibraryRecording? {
+        if let match = first(where: { $0.pendantEncounterKey == key }) { return match }
+        guard let startedAt else { return nil }
+        return filter { recording in
+            guard recording.pendantEncounterKey == nil, case .pendant = recording.source else { return false }
+            return recording.startedAt == startedAt
+        }.max { ($0.endedAt ?? $0.startedAt) < ($1.endedAt ?? $1.startedAt) }
     }
 }

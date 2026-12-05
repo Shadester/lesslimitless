@@ -489,7 +489,7 @@ struct PendantView: View {
         if let error = library.errorMessage {
             syncStatusText = error
         } else {
-            syncStatusText = imported > 0 ? "Synced \(imported) new recording(s)." : "No new recordings to sync."
+            syncStatusText = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
         }
         isSyncingToLibrary = false
         await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)

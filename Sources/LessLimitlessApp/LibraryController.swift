@@ -109,23 +109,52 @@ final class LibraryController: ObservableObject {
             return 0
         }
 
-        let existingPaths = Set(recordings.compactMap(\.mediaRelativePath))
+        var known = recordings
         var importedCount = 0
         for session in report.exportedSessions {
             let relative = "PendantAudio/\(session.archiveID).wav.export/audio.wav"
-            guard !existingPaths.contains(relative) else { continue }
-            let started = session.earliestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) } ?? Date()
+            let plausibleStart = session.earliestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
             let ended = session.latestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
+
+            // The same encounter, imported by an earlier sync, that has since grown: its
+            // audio archive has a new ID, but it is still one recording. Update it in place
+            // (keeping notes, tags, title and tasks) and re-transcribe the longer audio.
+            if let existing = known.recordingForPendantEncounter(key: session.encounterKey, startedAt: plausibleStart) {
+                var updated = existing
+                updated.pendantEncounterKey = session.encounterKey
+                let grew = existing.mediaRelativePath != relative
+                if grew {
+                    updated.mediaRelativePath = relative
+                    updated.endedAt = ended ?? existing.endedAt
+                    updated.processingState = .captured
+                }
+                guard grew || existing.pendantEncounterKey == nil else { continue }
+                do {
+                    try await store.upsert(updated)
+                    if let index = known.firstIndex(where: { $0.id == existing.id }) { known[index] = updated }
+                    if grew {
+                        importedCount += 1
+                        removeSupersededExport(existing.mediaRelativePath, keeping: known)
+                    }
+                } catch {
+                    errorMessage = "Could not update a pendant recording in the library"
+                }
+                continue
+            }
+
+            guard !known.contains(where: { $0.mediaRelativePath == relative }) else { continue }
             let recording = LibraryRecording(
                 title: "Pendant recording",
                 source: .pendant(deviceName: deviceName),
                 mediaRelativePath: relative,
-                startedAt: started,
+                startedAt: plausibleStart ?? Date(),
                 endedAt: ended,
-                processingState: .captured
+                processingState: .captured,
+                pendantEncounterKey: session.encounterKey
             )
             do {
                 try await store.create(recording)
+                known.append(recording)
                 importedCount += 1
             } catch {
                 errorMessage = "Could not register a pendant recording in the library"
@@ -138,6 +167,15 @@ final class LibraryController: ObservableObject {
         }
         if importedCount > 0 { await reload() }
         return importedCount
+    }
+
+    /// Deletes the audio export a recording just moved off, unless another recording
+    /// still points at it. The newer export holds the same audio plus more.
+    private func removeSupersededExport(_ relativePath: String?, keeping recordings: [LibraryRecording]) {
+        guard let relativePath, !recordings.contains(where: { $0.mediaRelativePath == relativePath }) else { return }
+        let directory = rootURL.appendingPathComponent(relativePath).deletingLastPathComponent()
+        guard directory.lastPathComponent.hasSuffix(".wav.export"), directory.deletingLastPathComponent().lastPathComponent == "PendantAudio" else { return }
+        try? FileManager.default.removeItem(at: directory)
     }
 
     func registerCapture(directory: URL, request: MacAudioCaptureRequest) async {

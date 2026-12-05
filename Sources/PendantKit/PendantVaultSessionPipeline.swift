@@ -58,6 +58,9 @@ public struct PendantFailedExport: Equatable, Sendable {
 public struct PendantLibraryExportedSession: Equatable, Sendable {
     public let manifestIndex: Int
     public let archiveID: String
+    /// Identifies the encounter across syncs; unlike `archiveID` it does not change
+    /// when later pages extend the encounter.
+    public let encounterKey: String
     public let export: DecodedSessionExport
     public let earliestTimestampMilliseconds: UInt64?
     public let latestTimestampMilliseconds: UInt64?
@@ -65,12 +68,14 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
     public init(
         manifestIndex: Int,
         archiveID: String,
+        encounterKey: String,
         export: DecodedSessionExport,
         earliestTimestampMilliseconds: UInt64?,
         latestTimestampMilliseconds: UInt64?
     ) {
         self.manifestIndex = manifestIndex
         self.archiveID = archiveID
+        self.encounterKey = encounterKey
         self.export = export
         self.earliestTimestampMilliseconds = earliestTimestampMilliseconds
         self.latestTimestampMilliseconds = latestTimestampMilliseconds
@@ -189,6 +194,7 @@ public struct PendantVaultSessionPipeline {
                 exported.append(PendantLibraryExportedSession(
                     manifestIndex: session.index,
                     archiveID: archiveID,
+                    encounterKey: Self.encounterKey(for: session),
                     export: export,
                     earliestTimestampMilliseconds: timestamps.min(),
                     latestTimestampMilliseconds: timestamps.max()
@@ -270,6 +276,15 @@ public struct PendantVaultSessionPipeline {
         let source = "\(deviceID)\u{1F}\(sessionID)\u{1F}\(runID)\u{1F}\(manifestIndex)"
         let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
         return "pendant-\(hash.prefix(24))"
+    }
+
+    /// The encounter's first page never changes as later pages are appended, so it names
+    /// the encounter across syncs (the archive ID hashes every page and cannot).
+    static func encounterKey(for session: PendantSessionManifest) -> String {
+        let identity = session.contributions.first?.identity
+        let source = identity.map { "\($0.deviceID)\u{1F}\($0.sessionID)\u{1F}\($0.runID)\u{1F}\($0.sequence)\u{1F}\($0.pageIndex)" } ?? "empty-\(session.index)"
+        let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "encounter-\(hash.prefix(24))"
     }
 
     private static func archiveID(for session: PendantSessionManifest, ledger: PendantPageLedger) throws -> String {
