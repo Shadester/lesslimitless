@@ -13,6 +13,7 @@ struct LibraryDetailView: View {
     @State private var confirmingDelete = false
     @State private var showingSuggestions = false
     @State private var showEnglish = false
+    @State private var showHidden = false
     @State private var editingSummary = false
     @State private var summaryDraft = ""
     @State private var confirmingResummarize = false
@@ -320,11 +321,17 @@ struct LibraryDetailView: View {
                         Task { await library.renameSpeaker(of: draft.id, label: label, to: name) }
                     }
                     .frame(width: 180)
+                    let allHidden = lines.allSatisfy { draft.hiddenSegmentIDs.contains($0.id) }
+                    Button(allHidden ? "Show lines" : "Hide lines", systemImage: allHidden ? "eye" : "eye.slash") {
+                        Task { await library.setHidden(Set(lines.map(\.id)), !allHidden, in: draft.id) }
+                    }
+                    .buttonStyle(.borderless)
+                    .help(allHidden ? "Show this speaker's lines again" : "Hide this speaker's lines, for example background music")
                     Text("\(lines.count) lines · “\(lines.first?.text.trimmingCharacters(in: .whitespaces) ?? "")”")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            Text("Names show on every line from that speaker, and Summarize Again uses them.")
+            Text("Names show on every line from that speaker, and Summarize Again uses them. Hidden lines stay in the transcript but are left out of summaries and exports.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding()
@@ -366,6 +373,9 @@ struct LibraryDetailView: View {
                 .labelsHidden()
                 .fixedSize()
             }
+            if !draft.hiddenSegmentIDs.isEmpty {
+                Toggle("Show \(draft.hiddenSegmentIDs.count) hidden", isOn: $showHidden).toggleStyle(.button).controlSize(.small)
+            }
         }
         if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
             Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
@@ -374,7 +384,8 @@ struct LibraryDetailView: View {
             Text(transcriptEmptyState).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments) { segment in
+                ForEach((showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments)
+                    .filter { showHidden || !draft.hiddenSegmentIDs.contains($0.id) }) { segment in
                     segmentRow(segment)
                 }
             }
@@ -404,7 +415,16 @@ struct LibraryDetailView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
             Text("\(Text(segment.speaker.map { draft.speakerName($0) + ": " } ?? "").bold())\(segment.text)")
+            Spacer(minLength: 0)
+            let hidden = draft.hiddenSegmentIDs.contains(segment.id)
+            Button { Task { await library.setHidden([segment.id], !hidden, in: draft.id) } } label: {
+                Image(systemName: hidden ? "eye" : "eye.slash")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help(hidden ? "Show this line again" : "Hide this line, for example background music")
         }
+        .opacity(draft.hiddenSegmentIDs.contains(segment.id) ? 0.45 : 1)
         .textSelection(.enabled)
         .padding(6)
         .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))

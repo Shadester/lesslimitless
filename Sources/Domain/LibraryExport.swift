@@ -20,9 +20,9 @@ public extension LibraryRecording {
         }
         if !openQuestions.isEmpty { lines += ["## Open questions", ""] + openQuestions.map { "- \($0)" } + [""] }
         if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lines += ["## Notes", "", notes, ""] }
-        if !transcriptSegments.isEmpty {
+        if !visibleSegments.isEmpty {
             lines += ["## Transcript", ""]
-            lines += transcriptSegments.map { segment in
+            lines += visibleSegments.map { segment in
                 "**\(Self.clock(segment.startTime))** " + (segment.speaker.map { "\(speakerName($0)): " } ?? "") + segment.text
             }
             lines.append("")

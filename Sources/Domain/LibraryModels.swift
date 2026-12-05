@@ -50,6 +50,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// What was agreed and what was left open, from the latest summary. Kept apart from the summary text so they show as lists.
     public var decisions: [String]
     public var openQuestions: [String]
+    /// Transcript lines the user hid (background music, noise): kept in the transcript, left out of the summary, export and preview.
+    public var hiddenSegmentIDs: Set<UUID>
     /// Real names for diarized labels, e.g. ["Speaker 1": "Anna"], as far as the summary could tell.
     public var speakerNames: [String: String]
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
@@ -81,6 +83,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         decisions: [String] = [],
         openQuestions: [String] = [],
         speakerNames: [String: String] = [:],
+        hiddenSegmentIDs: Set<UUID> = [],
         language: String? = nil,
         pendantEncounterKey: String? = nil
     ) {
@@ -102,13 +105,14 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.decisions = decisions
         self.openQuestions = openQuestions
         self.speakerNames = speakerNames
+        self.hiddenSegmentIDs = hiddenSegmentIDs
         self.language = language
         self.pendantEncounterKey = pendantEncounterKey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -136,6 +140,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             decisions: try values.decodeIfPresent([String].self, forKey: .decisions) ?? [],
             openQuestions: try values.decodeIfPresent([String].self, forKey: .openQuestions) ?? [],
             speakerNames: try values.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:],
+            hiddenSegmentIDs: try values.decodeIfPresent(Set<UUID>.self, forKey: .hiddenSegmentIDs) ?? [],
             language: try values.decodeIfPresent(String.self, forKey: .language),
             pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey)
         )
@@ -149,6 +154,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         guard let endedAt else { return nil }
         return max(0, endedAt.timeIntervalSince(startedAt))
     }
+
+    /// The transcript without the lines the user hid.
+    public var visibleSegments: [TranscriptSegment] { transcriptSegments.filter { !hiddenSegmentIDs.contains($0.id) } }
 
     /// The name to show for a diarized label: the real name when the summary found one.
     public func speakerName(_ label: String) -> String { speakerNames[label] ?? label }
@@ -164,8 +172,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         if let summary = latestSummary {
             return summary.text
         }
-        guard !transcriptSegments.isEmpty else { return nil }
-        return transcriptSegments.map(\.text).joined(separator: " ")
+        guard !visibleSegments.isEmpty else { return nil }
+        return visibleSegments.map(\.text).joined(separator: " ")
     }
 
     /// True when `title` is still one of the placeholders assigned at import

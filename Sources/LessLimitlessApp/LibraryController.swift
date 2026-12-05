@@ -450,6 +450,7 @@ final class LibraryController: ObservableObject {
             }
             try await store.update(id: recording.id) {
                 $0.transcriptSegments = segments
+                $0.hiddenSegmentIDs = [] // the lines are new
                 $0.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
                 $0.englishSegments = [] // a translation of the old transcript no longer fits
                 $0.language = transcribed.language
@@ -492,6 +493,19 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Hides or shows transcript lines. Hidden lines stay in the transcript but are left out of summaries and exports.
+    func setHidden(_ segmentIDs: Set<UUID>, _ hidden: Bool, in id: UUID) async {
+        guard let store else { return }
+        do {
+            try await store.update(id: id) { latest in
+                if hidden { latest.hiddenSegmentIDs.formUnion(segmentIDs) } else { latest.hiddenSegmentIDs.subtract(segmentIDs) }
+            }
+            await reload()
+        } catch {
+            errorMessage = "Could not hide the lines"
+        }
+    }
+
     /// Names a diarized label ("Speaker 1") everywhere it shows. A blank name goes back to the label.
     func renameSpeaker(of id: UUID, label: String, to name: String) async {
         guard let store else { return }
@@ -528,7 +542,7 @@ final class LibraryController: ObservableObject {
 
     func generateSummary(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         guard let store else { return }
-        let transcript = MeetingSummarizer.transcriptText(recording.transcriptSegments, names: recording.speakerNames)
+        let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             errorMessage = "Transcribe this recording before generating a summary"
             return

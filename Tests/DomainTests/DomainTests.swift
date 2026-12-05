@@ -50,6 +50,19 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(labelled.map(\.text), ["a", "b", "c", "d"])
     }
 
+    func testHiddenLinesStayInTheTranscriptButLeaveExportAndPreview() throws {
+        let kept = TranscriptSegment(startTime: 0, endTime: 2, text: "Hej Erik")
+        let music = TranscriptSegment(startTime: 2, endTime: 4, text: "Det är en bra.")
+        var recording = LibraryRecording(title: "T", source: .systemAudio, transcriptSegments: [kept, music])
+        recording.hiddenSegmentIDs = [music.id]
+        XCTAssertEqual(recording.visibleSegments, [kept])
+        XCTAssertEqual(recording.transcriptSegments.count, 2)
+        XCTAssertFalse(recording.markdown().contains("Det är en bra."))
+        XCTAssertEqual(recording.semanticPreview, "Hej Erik")
+        let decoded = try JSONDecoder().decode(LibraryRecording.self, from: JSONEncoder().encode(recording))
+        XCTAssertEqual(decoded.hiddenSegmentIDs, [music.id])
+    }
+
     func testStockSubtitleTextAndRepeatedSentencesAreDropped() {
         func line(_ text: String, _ t: Double) -> TranscriptSegment { TranscriptSegment(startTime: t, endTime: t + 2, text: text) }
         let lines = [
