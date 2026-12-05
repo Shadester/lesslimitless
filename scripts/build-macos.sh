@@ -16,14 +16,6 @@ MAKE_DMG=0
 NOTARIZE=0
 RUN_TESTS=0
 SKIP_WHISPER=0
-# SHA256 of the blob at the default WHISPER_MODEL_URL below. Only checked when
-# WHISPER_MODEL_URL is left at its default; overriding it for a different
-# model skips the check rather than failing on an expected mismatch.
-WHISPER_MODEL_URL_OVERRIDDEN=0
-[[ -n "${WHISPER_MODEL_URL:-}" ]] && WHISPER_MODEL_URL_OVERRIDDEN=1
-WHISPER_MODEL_URL="${WHISPER_MODEL_URL:-https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin}"
-WHISPER_MODEL_NAME="ggml-small.bin"
-WHISPER_MODEL_SHA256="1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
 
 usage() {
   cat <<'EOF'
@@ -39,11 +31,11 @@ Options:
   --notarize              Submit the app/DMG with xcrun notarytool and staple it.
   --notary-profile NAME   notarytool keychain profile (or set NOTARY_PROFILE).
   --test                  Run swift test before building.
-  --skip-whisper          Do not bundle whisper.cpp + model (faster local iteration).
+  --skip-whisper          Do not bundle whisper.cpp (faster local iteration).
   --help                  Show this help.
 
 Environment:
-  SIGN_IDENTITY, NOTARY_PROFILE, VERSION, BUILD_NUMBER, WHISPER_MODEL_URL.
+  SIGN_IDENTITY, NOTARY_PROFILE, VERSION, BUILD_NUMBER.
 
 Examples:
   ./scripts/build-macos.sh --debug
@@ -129,7 +121,6 @@ if (( ! SKIP_WHISPER )); then
   GGML_PREFIX="$(brew --prefix ggml)"
   LIBOMP_PREFIX="$(brew --prefix libomp)"
 
-  mkdir -p "$CONTENTS/Resources/models"
   cp "$WHISPER_PREFIX/bin/whisper-cli" "$CONTENTS/Resources/whisper-cli"
   cp "$(readlink -f "$WHISPER_PREFIX/lib/libwhisper.1.dylib" 2>/dev/null || greadlink -f "$WHISPER_PREFIX/lib/libwhisper.1.dylib")" "$FRAMEWORKS/libwhisper.1.dylib"
   cp "$(readlink -f "$GGML_PREFIX/lib/libggml.0.dylib" 2>/dev/null || greadlink -f "$GGML_PREFIX/lib/libggml.0.dylib")" "$FRAMEWORKS/libggml.0.dylib"
@@ -153,24 +144,6 @@ if (( ! SKIP_WHISPER )); then
   install_name_tool -id "@loader_path/libomp.dylib" "$FRAMEWORKS/libomp.dylib"
 
   SIGN_TARGETS+=("$FRAMEWORKS/libomp.dylib" "$FRAMEWORKS/libggml-base.0.dylib" "$FRAMEWORKS/libggml.0.dylib" "$FRAMEWORKS/libwhisper.1.dylib" "$CONTENTS/Resources/whisper-cli")
-
-  # Cache the model downloads; huggingface.co rarely changes them.
-  MODEL_CACHE="$ROOT/.build/whisper-model-cache"
-  mkdir -p "$MODEL_CACHE"
-  if [[ ! -s "$MODEL_CACHE/$WHISPER_MODEL_NAME" ]]; then
-    echo "Downloading $WHISPER_MODEL_NAME..."
-    curl -fL --progress-bar -o "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp" "$WHISPER_MODEL_URL"
-    if [[ "$WHISPER_MODEL_URL_OVERRIDDEN" -eq 0 ]]; then
-      ACTUAL_SHA256="$(shasum -a 256 "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp" | awk '{print $1}')"
-      if [[ "$ACTUAL_SHA256" != "$WHISPER_MODEL_SHA256" ]]; then
-        rm -f "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp"
-        echo "error: $WHISPER_MODEL_NAME failed checksum verification (expected $WHISPER_MODEL_SHA256, got $ACTUAL_SHA256)" >&2
-        exit 1
-      fi
-    fi
-    mv "$MODEL_CACHE/$WHISPER_MODEL_NAME.tmp" "$MODEL_CACHE/$WHISPER_MODEL_NAME"
-  fi
-  cp "$MODEL_CACHE/$WHISPER_MODEL_NAME" "$CONTENTS/Resources/models/$WHISPER_MODEL_NAME"
 fi
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then

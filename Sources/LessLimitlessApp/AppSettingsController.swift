@@ -1,5 +1,4 @@
 import Combine
-import CryptoKit
 import Domain
 import Foundation
 import PendantKit
@@ -33,7 +32,8 @@ final class AppSettingsController: ObservableObject {
     @Published var codexExecutablePath: String { didSet { defaults.set(codexExecutablePath, forKey: Keys.codexExecutable) } }
     @Published var providerKeyDraft = ""
     @Published private(set) var statusMessage: String?
-    @Published private(set) var isDownloadingModel = false
+    @Published private(set) var downloadingModel: WhisperModel?
+    @Published private(set) var downloadProgress = 0.0
 
     private let defaults = UserDefaults.standard
     private enum Keys {
@@ -53,12 +53,12 @@ final class AppSettingsController: ObservableObject {
     init() {
         let savedExecutable = defaults.string(forKey: Keys.whisperExecutable)
         whisperExecutablePath = (savedExecutable?.isEmpty == false ? savedExecutable : nil) ?? Self.bundledWhisperExecutablePath ?? ""
-        // The saved path can point at a model that no longer ships (e.g. the
-        // .en model this build replaced) — fall back to the bundled default
-        // rather than silently failing every transcription.
+        // The saved path can point at a model that no longer exists (e.g. the
+        // model that used to be bundled in the app) — fall back to the best
+        // downloaded one, or empty to trigger the first-run download prompt.
         let savedModel = defaults.string(forKey: Keys.whisperModel)
             .flatMap { FileManager.default.isReadableFile(atPath: $0) ? $0 : nil }
-        whisperModelPath = savedModel ?? Self.bundledWhisperModelPath ?? ""
+        whisperModelPath = savedModel ?? Self.modelStore.bestInstalled().map { Self.modelStore.url(for: $0).path } ?? ""
         transcriptionLanguage = defaults.string(forKey: Keys.transcriptionLanguage).flatMap(TranscriptionLanguage.init) ?? .auto
         llmEndpoint = defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions"
         llmModel = defaults.string(forKey: Keys.llmModel) ?? ""
@@ -136,74 +136,42 @@ final class AppSettingsController: ObservableObject {
         Bundle.main.url(forResource: "whisper-cli", withExtension: nil)?.path
     }
 
-    /// The whisper.cpp model bundled into Contents/Resources/models by scripts/build-macos.sh, if present.
-    static var bundledWhisperModelPath: String? {
-        Bundle.main.url(forResource: "ggml-small", withExtension: "bin", subdirectory: "models")?.path
-    }
+    static let modelStore = WhisperModelStore(
+        directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LessLimitless/models")
+    )
 
-    private static let mediumModelDestination: URL = {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LessLimitless/models/ggml-medium.bin")
-    }()
+    /// First run: the engine ships with the app but no model has been downloaded yet.
+    var needsModel: Bool { !whisperExecutablePath.isEmpty && whisperModelPath.isEmpty }
 
-    var hasDownloadedMediumModel: Bool {
-        FileManager.default.isReadableFile(atPath: Self.mediumModelDestination.path)
-    }
+    func isInstalled(_ model: WhisperModel) -> Bool { Self.modelStore.isInstalled(model) }
 
-    /// SHA256 of the `ggml-medium.bin` blob currently published at the URL below
-    /// (huggingface.co/ggerganov/whisper.cpp, `main`). Pinned so a truncated
-    /// download, a CDN error page served with a 200, or a silently swapped
-    /// upstream file gets rejected instead of installed as the active model.
-    /// Update this alongside the URL if the model is ever intentionally bumped.
-    private static let mediumModelSHA256 = "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208"
+    func isSelected(_ model: WhisperModel) -> Bool { whisperModelPath == Self.modelStore.url(for: model).path }
 
-    /// The bundled `small` model hallucinates non-Latin gibberish on noisy/silent
-    /// pendant audio more than `medium` does (confirmed by direct A/B testing on
-    /// real recordings). `droppingNonLatinGibberish` catches most of the residual
-    /// cases either model produces, but medium is a real quality step up for users
-    /// who want it — offered here instead of bundling it by default, since it
-    /// nearly triples the app's download size (465 MB -> 1.5 GB).
-    func downloadMediumModel() async {
-        guard !isDownloadingModel else { return }
-        if hasDownloadedMediumModel {
-            whisperModelPath = Self.mediumModelDestination.path
-            statusMessage = "Medium model selected"
-            return
-        }
-        isDownloadingModel = true
-        statusMessage = "Downloading medium model (~1.5 GB, this can take a while)…"
-        defer { isDownloadingModel = false }
-        do {
-            let source = URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin")!
-            let (tempURL, response) = try await URLSession.shared.download(from: source)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                try? FileManager.default.removeItem(at: tempURL)
-                statusMessage = "Could not download the medium model"
-                return
-            }
-            guard try Self.sha256(ofFileAt: tempURL) == Self.mediumModelSHA256 else {
-                try? FileManager.default.removeItem(at: tempURL)
+    /// Selects `model`, downloading it first if needed. Larger models hallucinate
+    /// non-Latin gibberish on noisy/silent pendant audio noticeably less
+    /// (confirmed by A/B testing small vs medium on real recordings).
+    func useModel(_ model: WhisperModel) async {
+        guard downloadingModel == nil else { return }
+        if !isInstalled(model) {
+            downloadingModel = model
+            downloadProgress = 0
+            statusMessage = "Downloading \(model.title) model (\(model.sizeLabel))…"
+            defer { downloadingModel = nil }
+            do {
+                try await Self.modelStore.download(model) { [weak self] fraction in
+                    Task { @MainActor in self?.downloadProgress = fraction }
+                }
+            } catch WhisperModelError.checksumMismatch {
                 statusMessage = "Downloaded model failed verification, try again"
                 return
+            } catch {
+                statusMessage = "Could not download the \(model.title) model"
+                return
             }
-            try FileManager.default.createDirectory(at: Self.mediumModelDestination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? FileManager.default.removeItem(at: Self.mediumModelDestination)
-            try FileManager.default.moveItem(at: tempURL, to: Self.mediumModelDestination)
-            whisperModelPath = Self.mediumModelDestination.path
-            statusMessage = "Medium model downloaded and selected"
-        } catch {
-            statusMessage = "Could not download the medium model"
         }
-    }
-
-    private static func sha256(ofFileAt url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 4 * 1_024 * 1_024), !chunk.isEmpty {
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        whisperModelPath = Self.modelStore.url(for: model).path
+        statusMessage = "\(model.title) model selected"
     }
 }
 private enum Keychain {

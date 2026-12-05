@@ -58,6 +58,22 @@ struct LibraryView: View {
                 await library.reload()
                 await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
             }
+            .onChange(of: settings.whisperModelPath) { _, _ in
+                // A model just became available (first-run download): drain the queue.
+                Task { await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil) }
+            }
+            .safeAreaInset(edge: .top) {
+                if settings.needsModel || settings.downloadingModel != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Choose a transcription model").font(.headline)
+                        Text("Recordings wait in the queue until a model is downloaded. You can change it later in Settings.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        WhisperModelPicker()
+                    }
+                    .padding()
+                    .background(.bar)
+                }
+            }
             .navigationTitle("Library")
             .toolbar {
                 if let total = library.transcriptionQueueTotal {
@@ -516,11 +532,8 @@ struct SettingsView: View {
                 Picker("Spoken language", selection: $settings.transcriptionLanguage) {
                     ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
                 }
-                Button(settings.hasDownloadedMediumModel ? "Use medium model" : "Download medium model (~1.5 GB)") {
-                    Task { await settings.downloadMediumModel() }
-                }
-                .disabled(settings.isDownloadingModel)
-                Text("A whisper.cpp executable and a multilingual model (Swedish + English) ship with the app by default. Auto-detect looks at only the first 30 seconds, so a recording that switches languages partway through may need the override above. The bundled model occasionally mistranscribes noise/silence as gibberish text in an unrelated language; the larger medium model above makes that noticeably rarer, at the cost of a bigger download and slower transcription.")
+                WhisperModelPicker()
+                Text("The whisper.cpp engine ships with the app; models (multilingual, Swedish + English) are downloaded on demand. Auto-detect looks at only the first 30 seconds, so a recording that switches languages partway through may need the override above. Smaller models occasionally mistranscribe noise/silence as gibberish text in an unrelated language; larger ones make that rarer, at the cost of a bigger download and slower transcription.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Summary provider") {
@@ -591,5 +604,35 @@ extension TimeInterval {
         let minutes = (totalSeconds % 3_600) / 60
         let seconds = totalSeconds % 60
         return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+    }
+}
+
+/// Lists the downloadable whisper models with their size/quality trade-off.
+/// Shared by the first-run prompt and Settings.
+struct WhisperModelPicker: View {
+    @EnvironmentObject private var settings: AppSettingsController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(WhisperModel.allCases) { model in
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(model.title) (\(model.sizeLabel))").fontWeight(.medium)
+                        Text(model.summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if settings.downloadingModel == model {
+                        ProgressView(value: settings.downloadProgress).frame(width: 90)
+                    } else if settings.isSelected(model) {
+                        Label("In use", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                    } else {
+                        Button(settings.isInstalled(model) ? "Use" : "Download") {
+                            Task { await settings.useModel(model) }
+                        }
+                        .disabled(settings.downloadingModel != nil)
+                    }
+                }
+            }
+        }
     }
 }
