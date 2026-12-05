@@ -25,6 +25,12 @@ final class LibraryController: ObservableObject {
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
+        // The `lesslimitless` CLI edits the same library file and posts this when it does.
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("LessLimitless.libraryChanged"), object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.reload() }
+        }
     }
 
     func reload() async {

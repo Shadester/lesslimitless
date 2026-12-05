@@ -111,6 +111,22 @@ Configure these repository secrets before dispatching a release:
 
 The workflow does not need Apple ID passwords or provisioning profiles because it uses Developer ID signing and an App Store Connect API key for notarization.
 
+## Use the library from an LLM
+
+The app bundle includes `lesslimitless`, a command-line tool that searches and edits the library (JSON output). Link it into your path:
+
+```sh
+ln -s "/Applications/Less Limitless.app/Contents/MacOS/lesslimitless" ~/.local/bin/lesslimitless
+```
+
+To let Claude Code use it, install the skill from this repo:
+
+```sh
+ln -s "$PWD/skills/lesslimitless" ~/.claude/skills/lesslimitless
+```
+
+Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`. Run `lesslimitless help` for the details. The app and the CLI can run at the same time; the app refreshes when the CLI changes something.
+
 ## Architecture
 
 ```text

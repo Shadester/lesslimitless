@@ -10,7 +10,8 @@ let pendantKitExcludes: [String] = []
 
 var products: [Product] = [
     .library(name: "Domain", targets: ["Domain"]),
-    .library(name: "PendantKit", targets: ["PendantKit"])
+    .library(name: "PendantKit", targets: ["PendantKit"]),
+    .executable(name: "lesslimitless", targets: ["lesslimitless"])
 ]
 
 var targets: [Target] = [
@@ -22,6 +23,7 @@ var targets: [Target] = [
         path: "Sources/PendantKit",
         exclude: pendantKitExcludes
     ),
+    .executableTarget(name: "lesslimitless", dependencies: ["Domain", "PendantKit"], path: "Sources/LessLimitlessCLI"),
     .testTarget(name: "DomainTests", dependencies: ["Domain"], path: "Tests/DomainTests"),
     .testTarget(name: "PendantKitTests", dependencies: ["PendantKit", "Domain", "COpus"], path: "Tests/PendantKitTests")
 ]

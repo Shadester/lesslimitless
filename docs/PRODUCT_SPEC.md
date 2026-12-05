@@ -31,6 +31,7 @@ The app must remain useful with no account, no subscription, and no network conn
 - **Transcription:** whisper.cpp runner with timeout/cancellation. Models download on demand with checksums (no bundled model; `large-v3-turbo` replaced `medium`). Hallucination loops are collapsed, and optional VAD is available but unbundled. Apple Speech was tried and reverted. Pendant syncs transcribe and summarize automatically.
 - **Summaries:** OpenAI-compatible HTTP provider, plus Claude and Codex CLI backends. The sidebar privacy label follows the provider. Action items are extracted into a Tasks tab (open/completed, edit, delete, clear completed, link to recording).
 - **Library:** JSON store, notes, tags, token search, sort, hide-empty-transcripts, multi-select.
+- **LLM access:** a bundled `lesslimitless` CLI (search, list, show, transcript, tasks, day, edit, task) with an agent skill in `skills/lesslimitless`. The library store takes a file lock and re-reads before each write, so the CLI and the app can run together.
 - **Release:** Developer ID signing, DMG, CI, app icon, version shown in Settings. The minimum OS is **macOS 26** (spec originally said 14).
 
 ### Not implemented

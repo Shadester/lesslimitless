@@ -19,30 +19,35 @@ public actor LocalLibraryStore {
 
     private let rootURL: URL
     private let storeURL: URL
+    private let lockURL: URL
     private var records: [UUID: LibraryRecording]
+    /// Modification date of `library.json` when `records` was last in step with it.
+    private var syncedModificationDate: Date?
 
     public init(rootURL: URL) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
         self.rootURL = rootURL.standardizedFileURL.resolvingSymlinksInPath()
         self.storeURL = self.rootURL.appendingPathComponent("library.json", isDirectory: false)
+        self.lockURL = self.rootURL.appendingPathComponent("library.lock", isDirectory: false)
+        self.records = try Self.loadRecords(from: storeURL)
+        self.syncedModificationDate = Self.modificationDate(of: storeURL)
+    }
 
-        guard fileManager.fileExists(atPath: storeURL.path) else {
-            self.records = [:]
-            return
-        }
+    private static func loadRecords(from storeURL: URL) throws -> [UUID: LibraryRecording] {
+        guard FileManager.default.fileExists(atPath: storeURL.path) else { return [:] }
         do {
             let decoded = try JSONDecoder.libraryDecoder.decode(PersistedLibrary.self, from: Data(contentsOf: storeURL))
             guard decoded.version == 1 else { throw LocalLibraryStoreError.corruptStore }
             var loaded: [UUID: LibraryRecording] = [:]
             for recording in decoded.recordings {
                 if let path = recording.mediaRelativePath {
-                    try Self.validateRelativePath(path)
+                    try validateRelativePath(path)
                 }
                 guard loaded[recording.id] == nil else { throw LocalLibraryStoreError.corruptStore }
                 loaded[recording.id] = recording
             }
-            self.records = loaded
+            return loaded
         } catch let error as LocalLibraryStoreError {
             throw error
         } catch {
@@ -50,20 +55,56 @@ public actor LocalLibraryStore {
         }
     }
 
+    private static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+    /// Another process (the CLI, or the app) may have rewritten `library.json`. Reads pick
+    /// that up; a file that no longer parses leaves the last good state in place.
+    private func refreshIfChanged() {
+        let onDisk = Self.modificationDate(of: storeURL)
+        guard onDisk != syncedModificationDate, let loaded = try? Self.loadRecords(from: storeURL) else { return }
+        records = loaded
+        syncedModificationDate = onDisk
+    }
+
+    /// Runs a mutation under an exclusive file lock, starting from what is on disk, so two
+    /// processes never overwrite each other's changes. Every mutation goes through here.
+    private func locked<T>(_ body: () throws -> T) throws -> T {
+        let descriptor = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { flock(descriptor, LOCK_UN) }
+        records = try Self.loadRecords(from: storeURL)
+        syncedModificationDate = Self.modificationDate(of: storeURL)
+        return try body()
+    }
+
     public func recordings() -> [LibraryRecording] {
-        records.values.sorted { $0.updatedAt > $1.updatedAt }
+        refreshIfChanged()
+        return records.values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     public func allRecordings() -> [LibraryRecording] { recordings() }
 
-    public func recording(id: UUID) -> LibraryRecording? { records[id] }
+    public func recording(id: UUID) -> LibraryRecording? {
+        refreshIfChanged()
+        return records[id]
+    }
 
     public func create(_ recording: LibraryRecording) throws {
-        guard records[recording.id] == nil else { throw LocalLibraryStoreError.duplicateRecording(recording.id) }
-        try upsert(recording)
+        try locked {
+            guard records[recording.id] == nil else { throw LocalLibraryStoreError.duplicateRecording(recording.id) }
+            try applyUpsert(recording)
+        }
     }
 
     public func upsert(_ recording: LibraryRecording) throws {
+        try locked { try applyUpsert(recording) }
+    }
+
+    private func applyUpsert(_ recording: LibraryRecording) throws {
         if let path = recording.mediaRelativePath { try Self.validateRelativePath(path) }
         let old = records[recording.id]
         records[recording.id] = recording
@@ -76,6 +117,10 @@ public actor LocalLibraryStore {
     }
 
     public func delete(id: UUID) throws {
+        try locked { try applyDelete(id: id) }
+    }
+
+    private func applyDelete(id: UUID) throws {
         guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
         var trashedURL: URL?
         var originalURL: URL?
@@ -113,6 +158,10 @@ public actor LocalLibraryStore {
     /// summary, tasks, notes and tags stay. The record is saved first, so a failed save
     /// deletes nothing. `pendantEncounterKey` is adopted if the recording has none yet.
     public func removeMedia(id: UUID, pendantEncounterKey: String? = nil) throws {
+        try locked { try applyRemoveMedia(id: id, pendantEncounterKey: pendantEncounterKey) }
+    }
+
+    private func applyRemoveMedia(id: UUID, pendantEncounterKey: String?) throws {
         guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
         guard let path = recording.mediaRelativePath else { return }
         let mediaURL = try ownedMediaURL(for: path)
@@ -146,6 +195,7 @@ public actor LocalLibraryStore {
     }
 
     public func search(_ query: String) -> [LibrarySearchResult] {
+        refreshIfChanged()
         let queryTokens = Self.tokens(query)
         guard !queryTokens.isEmpty else { return [] }
 
@@ -185,6 +235,7 @@ public actor LocalLibraryStore {
         let library = PersistedLibrary(version: 1, recordings: records.values.sorted { $0.id.uuidString < $1.id.uuidString })
         let data = try JSONEncoder.libraryEncoder.encode(library)
         try data.write(to: storeURL, options: .atomic)
+        syncedModificationDate = Self.modificationDate(of: storeURL)
     }
 
     private func ownedMediaURL(for relativePath: String) throws -> URL {

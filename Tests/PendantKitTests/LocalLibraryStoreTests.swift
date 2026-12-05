@@ -17,6 +17,28 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertEqual(restored, recording)
     }
 
+    func testTwoStoresOnOneDirectoryKeepEachOthersWrites() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = try LocalLibraryStore(rootURL: root)
+        let cli = try LocalLibraryStore(rootURL: root)
+        let first = LibraryRecording(title: "From the app", source: .imported)
+        let second = LibraryRecording(title: "From the CLI", source: .imported)
+
+        try await app.upsert(first)
+        try await cli.upsert(second)
+        var edited = second
+        edited.tags = ["edited"]
+        try await cli.upsert(edited)
+
+        let appView = await app.recordings()
+        XCTAssertEqual(Set(appView.map(\.id)), [first.id, second.id])
+        let seen = await app.recording(id: second.id)
+        XCTAssertEqual(seen?.tags, ["edited"])
+        let cliView = await cli.recordings()
+        XCTAssertEqual(Set(cliView.map(\.id)), [first.id, second.id])
+    }
+
     func testUnicodeSearchAndRankingIncludesMatchFields() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

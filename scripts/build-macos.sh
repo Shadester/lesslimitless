@@ -7,6 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Less Limitless"
 EXECUTABLE="LessLimitlessApp"
+CLI="lesslimitless"
 CONFIGURATION="release"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
@@ -86,6 +87,7 @@ cd "$ROOT"
 if (( RUN_TESTS )); then swift test -c "$CONFIGURATION"; fi
 swift package resolve
 swift build -c "$CONFIGURATION" --product "$EXECUTABLE"
+swift build -c "$CONFIGURATION" --product "$CLI"
 BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
 
 DIST="$ROOT/dist"
@@ -95,6 +97,7 @@ FRAMEWORKS="$CONTENTS/Frameworks"
 rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$FRAMEWORKS"
 cp "$BIN_DIR/$EXECUTABLE" "$CONTENTS/MacOS/$EXECUTABLE"
+cp "$BIN_DIR/$CLI" "$CONTENTS/MacOS/$CLI"
 cp "$ROOT/Resources/Info.plist" "$CONTENTS/Info.plist"
 # Icon Composer bundle -> Assets.car (macOS 26 icon) plus a fallback AppIcon.icns.
 xcrun actool "$ROOT/Resources/AppIcon.icon" --compile "$CONTENTS/Resources" \
@@ -113,13 +116,15 @@ OPUS_NAME="$(basename "$OPUS_DYLIB")"
 cp "$OPUS_DYLIB" "$FRAMEWORKS/$OPUS_NAME"
 
 # Make the executable self-contained rather than referring to a Homebrew path.
-while IFS= read -r dependency; do
-  [[ "$dependency" == *libopus* ]] || continue
-  install_name_tool -change "$dependency" "@executable_path/../Frameworks/$OPUS_NAME" "$CONTENTS/MacOS/$EXECUTABLE"
-done < <(otool -L "$CONTENTS/MacOS/$EXECUTABLE" | awk 'NR > 1 {print $1}')
+for binary in "$EXECUTABLE" "$CLI"; do
+  while IFS= read -r dependency; do
+    [[ "$dependency" == *libopus* ]] || continue
+    install_name_tool -change "$dependency" "@executable_path/../Frameworks/$OPUS_NAME" "$CONTENTS/MacOS/$binary"
+  done < <(otool -L "$CONTENTS/MacOS/$binary" | awk 'NR > 1 {print $1}')
+done
 install_name_tool -id "@rpath/$OPUS_NAME" "$FRAMEWORKS/$OPUS_NAME"
 
-SIGN_TARGETS=("$FRAMEWORKS/$OPUS_NAME")
+SIGN_TARGETS=("$FRAMEWORKS/$OPUS_NAME" "$CONTENTS/MacOS/$CLI")
 
 if (( ! SKIP_WHISPER )); then
   WHISPER_PREFIX="$(brew --prefix whisper.cpp)"

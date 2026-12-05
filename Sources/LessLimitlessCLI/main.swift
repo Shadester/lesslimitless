@@ -1,0 +1,354 @@
+import Domain
+import Foundation
+import PendantKit
+#if canImport(AppKit)
+import AppKit
+#endif
+
+// lesslimitless: read and edit the Less Limitless library. JSON on stdout, errors on stderr.
+
+struct CLIError: Error { let message: String }
+
+let usage = """
+usage: lesslimitless [--library DIR] <command>
+
+  search <query> [--from D] [--to D] [--source pendant|mac|imported] [--tag T] [--limit N]
+  list [--from D] [--to D] [--source S] [--tag T] [--limit N]
+  show <id>
+  transcript <id> [--start T] [--end T]
+  tasks [--state open|completed|all] [--from D] [--to D]
+  day <D>
+  edit <id> [--title S] [--notes S] [--append-notes S] [--add-tag T]... [--remove-tag T]...
+  task add <recording-id> <text>
+  task done|reopen|delete <task-id>
+  task edit <task-id> <text>
+
+D is YYYY-MM-DD (local time, --to inclusive). T is seconds, mm:ss or h:mm:ss. <id> may be a unique prefix.
+"""
+
+// MARK: arguments
+
+struct Arguments {
+    var positional: [String] = []
+    var flags: [String: [String]] = [:]
+
+    init(_ raw: [String]) throws {
+        var index = 0
+        while index < raw.count {
+            let item = raw[index]
+            if item.hasPrefix("--") {
+                guard index + 1 < raw.count else { throw CLIError(message: "\(item) needs a value") }
+                flags[String(item.dropFirst(2)), default: []].append(raw[index + 1])
+                index += 2
+            } else {
+                positional.append(item)
+                index += 1
+            }
+        }
+    }
+
+    func value(_ name: String) -> String? { flags[name]?.last }
+    func values(_ name: String) -> [String] { flags[name] ?? [] }
+}
+
+func parseDay(_ text: String) throws -> Date {
+    let formatter = DateFormatter()
+    formatter.calendar = .current
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    guard let date = formatter.date(from: text) else { throw CLIError(message: "bad date '\(text)', expected YYYY-MM-DD") }
+    return date
+}
+
+func parseTime(_ text: String) throws -> TimeInterval {
+    let parts = text.split(separator: ":").map { Double($0) }
+    guard !parts.isEmpty, parts.count <= 3, !parts.contains(where: { $0 == nil }) else {
+        throw CLIError(message: "bad time '\(text)', expected seconds, mm:ss or h:mm:ss")
+    }
+    return parts.reduce(0) { $0 * 60 + $1! }
+}
+
+func filter(from args: Arguments) throws -> LibraryFilter {
+    var result = LibraryFilter(tag: args.value("tag"))
+    if let from = args.value("from") { result.from = try parseDay(from) }
+    if let to = args.value("to") {
+        result.until = Calendar.current.date(byAdding: .day, value: 1, to: try parseDay(to))
+    }
+    if let source = args.value("source") {
+        guard let kind = LibrarySourceKind(rawValue: source) else { throw CLIError(message: "source must be pendant, mac or imported") }
+        result.source = kind
+    }
+    return result
+}
+
+func limit(from args: Arguments, default fallback: Int) throws -> Int {
+    guard let text = args.value("limit") else { return fallback }
+    guard let n = Int(text), n > 0 else { throw CLIError(message: "--limit must be a positive number") }
+    return n
+}
+
+// MARK: output
+
+let encoder: JSONEncoder = {
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return encoder
+}()
+
+func emit<T: Encodable>(_ value: T) throws {
+    FileHandle.standardOutput.write(try encoder.encode(value) + Data("\n".utf8))
+}
+
+struct Summary: Encodable {
+    let id: UUID
+    let title: String
+    let startedAt: Date
+    let durationSeconds: Int?
+    let source: String
+    let state: String
+    let tags: [String]
+    let preview: String?
+
+    init(_ recording: LibraryRecording, previewLimit: Int = 280) {
+        id = recording.id
+        title = recording.title
+        startedAt = recording.startedAt
+        durationSeconds = recording.duration.map { Int($0) }
+        source = recording.source.displayName
+        state = recording.processingState.rawValue
+        tags = recording.tags
+        preview = previewLimit > 0 ? recording.semanticPreview.map { String($0.prefix(previewLimit)) } : nil
+    }
+}
+
+struct Segment: Encodable {
+    let start: String
+    let end: String
+    let text: String
+    let speaker: String?
+
+    init(_ segment: TranscriptSegment) {
+        start = clock(segment.startTime)
+        end = clock(segment.endTime)
+        text = segment.text
+        speaker = segment.speaker
+    }
+}
+
+func clock(_ seconds: TimeInterval) -> String {
+    let total = Int(seconds)
+    return total >= 3600
+        ? String(format: "%d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+        : String(format: "%d:%02d", total / 60, total % 60)
+}
+
+struct TaskView: Encodable {
+    let id: UUID
+    let text: String
+    let state: String
+    let owner: String?
+    let recordingID: UUID
+    let recordingTitle: String
+    let recordingStartedAt: Date
+
+    init(_ item: ActionItem, in recording: LibraryRecording) {
+        id = item.id
+        text = item.text
+        state = item.state.rawValue
+        owner = item.owner
+        recordingID = recording.id
+        recordingTitle = recording.title
+        recordingStartedAt = recording.startedAt
+    }
+}
+
+struct Artifact: Encodable { let kind: String; let text: String }
+
+struct Detail: Encodable {
+    let summary: Summary
+    let notes: String
+    let language: String?
+    let hasTranscript: Bool
+    let transcriptSegments: Int
+    let artifacts: [Artifact]
+    let tasks: [TaskView]
+
+    init(_ recording: LibraryRecording) {
+        summary = Summary(recording, previewLimit: 0)
+        notes = recording.notes
+        language = recording.language
+        hasTranscript = !recording.transcriptSegments.isEmpty
+        transcriptSegments = recording.transcriptSegments.count
+        artifacts = recording.generatedArtifacts.map { Artifact(kind: $0.kind, text: $0.text) }
+        tasks = recording.actionItems.map { TaskView($0, in: recording) }
+    }
+}
+
+struct Hit: Encodable {
+    let recording: Summary
+    let score: Int
+    let matchedFields: [String]
+    let segments: [Segment]
+}
+
+func fold(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+
+func words(_ text: String) -> [String] {
+    fold(text).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+}
+
+// MARK: commands
+
+func resolve(_ text: String?, in recordings: [LibraryRecording]) throws -> LibraryRecording {
+    guard let text else { throw CLIError(message: "missing recording id") }
+    do {
+        let id = try recordings.map(\.id).resolve(text)
+        return recordings.first { $0.id == id }!
+    } catch LibraryIDError.notFound(let text) {
+        throw CLIError(message: "no recording matches '\(text)'")
+    } catch LibraryIDError.ambiguous(let text, let ids) {
+        throw CLIError(message: "'\(text)' is ambiguous: \(ids.map { String($0.uuidString.prefix(8)) }.joined(separator: ", "))")
+    }
+}
+
+func findTask(_ text: String?, in recordings: [LibraryRecording]) throws -> (LibraryRecording, Int) {
+    guard let text else { throw CLIError(message: "missing task id") }
+    let all = recordings.flatMap { recording in recording.actionItems.map { ($0.id, recording.id) } }
+    do {
+        let id = try all.map(\.0).resolve(text)
+        let owner = all.first { $0.0 == id }!.1
+        let recording = recordings.first { $0.id == owner }!
+        return (recording, recording.actionItems.firstIndex { $0.id == id }!)
+    } catch LibraryIDError.notFound(let text) {
+        throw CLIError(message: "no task matches '\(text)'")
+    } catch LibraryIDError.ambiguous(let text, _) {
+        throw CLIError(message: "task id '\(text)' is ambiguous, use more characters")
+    }
+}
+
+func run(_ raw: [String]) async throws {
+    var raw = raw
+    var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("LessLimitless", isDirectory: true)
+    if let flag = raw.firstIndex(of: "--library") {
+        guard flag + 1 < raw.count else { throw CLIError(message: "--library needs a value") }
+        root = URL(fileURLWithPath: raw[flag + 1], isDirectory: true)
+        raw.removeSubrange(flag...flag + 1)
+    }
+    guard let command = raw.first, command != "help", command != "--help" else { print(usage); return }
+    let args = try Arguments(Array(raw.dropFirst()))
+    let store = try LocalLibraryStore(rootURL: root)
+    let recordings = await store.recordings()
+    var wrote = false
+
+    func save(_ recording: LibraryRecording) async throws {
+        var updated = recording
+        updated.updatedAt = Date()
+        try await store.upsert(updated)
+        wrote = true
+    }
+
+    switch command {
+    case "search":
+        guard let query = args.positional.first else { throw CLIError(message: "search needs a query") }
+        let wanted = try filter(from: args)
+        let queryWords = Set(words(query))
+        let hits = await store.search(query).filter { wanted.matches($0.recording) }.prefix(try limit(from: args, default: 20))
+        try emit(hits.map { hit in
+            let segments = hit.recording.transcriptSegments.filter { !queryWords.isDisjoint(with: words($0.text)) }.prefix(3)
+            return Hit(recording: Summary(hit.recording), score: hit.score,
+                       matchedFields: hit.matchedFields.map(\.rawValue).sorted(), segments: segments.map(Segment.init))
+        })
+
+    case "list":
+        let wanted = try filter(from: args)
+        let rows = recordings.filter(wanted.matches).sorted { $0.startedAt > $1.startedAt }.prefix(try limit(from: args, default: 50))
+        try emit(rows.map { Summary($0) })
+
+    case "show":
+        try emit(Detail(try resolve(args.positional.first, in: recordings)))
+
+    case "transcript":
+        let recording = try resolve(args.positional.first, in: recordings)
+        let start = try args.value("start").map(parseTime)
+        let end = try args.value("end").map(parseTime)
+        try emit(recording.transcript(from: start, to: end).map(Segment.init))
+
+    case "tasks":
+        let state = args.value("state") ?? "open"
+        guard ["open", "completed", "all"].contains(state) else { throw CLIError(message: "state must be open, completed or all") }
+        let wanted = try filter(from: args)
+        let rows = recordings.filter(wanted.matches).sorted { $0.startedAt > $1.startedAt }.flatMap { recording in
+            recording.actionItems.filter { state == "all" || $0.state.rawValue == state }.map { TaskView($0, in: recording) }
+        }
+        try emit(rows)
+
+    case "day":
+        guard let text = args.positional.first else { throw CLIError(message: "day needs a date") }
+        let start = try parseDay(text)
+        let wanted = LibraryFilter(from: start, until: Calendar.current.date(byAdding: .day, value: 1, to: start))
+        try emit(recordings.filter(wanted.matches).sorted { $0.startedAt < $1.startedAt }.map { Summary($0, previewLimit: 600) })
+
+    case "edit":
+        var recording = try resolve(args.positional.first, in: recordings)
+        if let title = args.value("title") { recording.title = title }
+        if let notes = args.value("notes") { recording.notes = notes }
+        for extra in args.values("append-notes") { recording.notes += (recording.notes.isEmpty ? "" : "\n") + extra }
+        for tag in args.values("add-tag") where !recording.tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+            recording.tags.append(tag)
+        }
+        for tag in args.values("remove-tag") { recording.tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame } }
+        try await save(recording)
+        try emit(Detail(recording))
+
+    case "task":
+        let rest = Array(args.positional.dropFirst())
+        switch args.positional.first {
+        case "add":
+            guard rest.count >= 2 else { throw CLIError(message: "task add <recording-id> <text>") }
+            var recording = try resolve(rest[0], in: recordings)
+            let item = ActionItem(text: rest.dropFirst().joined(separator: " "), recordingID: recording.id)
+            recording.actionItems.append(item)
+            try await save(recording)
+            try emit(TaskView(item, in: recording))
+        case "done", "reopen", "delete", "edit":
+            let verb = args.positional.first!
+            var (recording, index) = try findTask(rest.first, in: recordings)
+            switch verb {
+            case "done": recording.actionItems[index].state = .completed
+            case "reopen": recording.actionItems[index].state = .open
+            case "edit":
+                guard rest.count >= 2 else { throw CLIError(message: "task edit <task-id> <text>") }
+                recording.actionItems[index].text = rest.dropFirst().joined(separator: " ")
+            default: break
+            }
+            let item = recording.actionItems[index]
+            if verb == "delete" { recording.actionItems.remove(at: index) }
+            try await save(recording)
+            try emit(TaskView(item, in: recording))
+        default:
+            throw CLIError(message: "task add|done|reopen|delete|edit")
+        }
+
+    default:
+        throw CLIError(message: "unknown command '\(command)'\n\n\(usage)")
+    }
+
+    #if canImport(AppKit)
+    if wrote {
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("LessLimitless.libraryChanged"), object: nil, userInfo: nil, deliverImmediately: true)
+    }
+    #endif
+}
+
+do {
+    try await run(Array(CommandLine.arguments.dropFirst()))
+} catch let error as CLIError {
+    FileHandle.standardError.write(Data("error: \(error.message)\n".utf8))
+    exit(1)
+} catch {
+    FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+    exit(1)
+}

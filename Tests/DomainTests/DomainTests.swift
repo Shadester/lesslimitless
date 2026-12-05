@@ -238,4 +238,36 @@ final class DomainTests: XCTestCase {
         updated.title = "B"
         XCTAssertEqual(RecordingEdits(original).applied(to: updated, since: RecordingEdits(original)), updated)
     }
+
+    func testLibraryFilterMatchesDateSourceAndTag() {
+        let day = Date(timeIntervalSince1970: 1_700_000_000)
+        let pendant = LibraryRecording(title: "A", source: .pendant(deviceName: "Pendant"), startedAt: day, tags: ["Work"])
+        let mac = LibraryRecording(title: "B", source: .macApplication(name: "Zoom"), startedAt: day.addingTimeInterval(86_400))
+        XCTAssertTrue(LibraryFilter(from: day, until: day.addingTimeInterval(1), source: .pendant, tag: "work").matches(pendant))
+        XCTAssertFalse(LibraryFilter(until: day).matches(pendant), "until is exclusive")
+        XCTAssertFalse(LibraryFilter(source: .mac).matches(pendant))
+        XCTAssertTrue(LibraryFilter(source: .mac).matches(mac))
+        XCTAssertFalse(LibraryFilter(tag: "work").matches(mac))
+    }
+
+    func testIDPrefixResolution() throws {
+        let a = UUID(uuidString: "AAAA1111-0000-0000-0000-000000000000")!
+        let b = UUID(uuidString: "AAAA2222-0000-0000-0000-000000000000")!
+        XCTAssertEqual(try [a, b].resolve("aaaa1"), a)
+        XCTAssertEqual(try [a, b].resolve(b.uuidString), b)
+        XCTAssertThrowsError(try [a, b].resolve("aaaa")) { XCTAssertEqual($0 as? LibraryIDError, .ambiguous("aaaa", [a, b])) }
+        XCTAssertThrowsError(try [a, b].resolve("zz")) { XCTAssertEqual($0 as? LibraryIDError, .notFound("zz")) }
+        XCTAssertThrowsError(try [a, b].resolve(""))
+    }
+
+    func testTranscriptWindowKeepsOverlappingSegments() {
+        let recording = LibraryRecording(title: "T", source: .imported, transcriptSegments: [
+            TranscriptSegment(startTime: 0, endTime: 10, text: "one"),
+            TranscriptSegment(startTime: 10, endTime: 20, text: "two"),
+            TranscriptSegment(startTime: 30, endTime: 40, text: "three")
+        ])
+        XCTAssertEqual(recording.transcript(from: 15, to: 35).map(\.text), ["two", "three"])
+        XCTAssertEqual(recording.transcript(to: 5).map(\.text), ["one"])
+        XCTAssertEqual(recording.transcript().count, 3)
+    }
 }

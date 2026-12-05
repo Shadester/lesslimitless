@@ -1,0 +1,33 @@
+---
+name: lesslimitless
+description: Search and read the user's recorded conversations and meetings (Less Limitless library: pendant and Mac recordings with transcripts, summaries, notes, tags, tasks), and edit titles, notes, tags and tasks. Use when the user asks what was said or decided, who promised what, what happened on a day, or to manage action items from recordings.
+---
+
+# Less Limitless
+
+`lesslimitless` is a CLI over the local recording library. Output is JSON. Run `lesslimitless help` if a command is unclear.
+
+## Finding things
+
+1. `lesslimitless search "<words>" [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--source pendant|mac|imported] [--tag T]`
+   All words must match. Each hit has the recording `id`, title, date, and up to 3 matching transcript lines with timestamps.
+2. `lesslimitless transcript <id> --start 12:30 --end 15:00` reads the context around a hit. Read a window, not the whole transcript.
+3. `lesslimitless show <id>` gives summary, decisions, notes, tags and tasks, without the transcript.
+4. `lesslimitless day 2026-12-04` lists one day's recordings with summaries. `lesslimitless list` is metadata only.
+5. `lesslimitless tasks [--state open|completed|all]` lists action items with their recording.
+
+IDs may be shortened to a unique prefix (6+ characters).
+
+## Editing
+
+- `edit <id> [--title S] [--notes S] [--append-notes S] [--add-tag T] [--remove-tag T]`
+- `task add <recording-id> <text>`, `task done|reopen|delete <task-id>`, `task edit <task-id> <text>`
+
+Ask the user before any edit. The app refreshes by itself. Re-summarizing a recording in the app regenerates its tasks, so manual task edits can be lost then.
+
+## Answering
+
+- Cite the recording title, date and timestamp for each claim.
+- Transcripts come from speech recognition and have mistakes. Names and numbers are the usual ones. Say so when a name or number matters.
+- A recording with no transcript (`hasTranscript: false`) has no text yet. Tell the user instead of guessing.
+- Search is word matching, not meaning. If it finds nothing, try other words, a synonym, or `list`/`day` with dates.
