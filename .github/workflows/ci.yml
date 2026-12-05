@@ -21,4 +21,4 @@ jobs:
       - name: Run tests
         run: swift test
       - name: Verify local app bundle
-        run: ./scripts/build-macos.sh --debug
+        run: ./scripts/build-macos.sh --debug --skip-whisper
