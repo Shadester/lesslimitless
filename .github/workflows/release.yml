@@ -9,7 +9,6 @@ jobs:
     permissions:
       contents: write
     env:
-      KEYCHAIN_PATH: ${{ runner.temp }}/lesslimitless-signing.keychain-db
       NOTARY_PROFILE: lesslimitless-notary
     steps:
       - uses: actions/checkout@v4
@@ -18,6 +17,8 @@ jobs:
           xcode-version: latest
       - name: Install native dependencies
         run: brew install opus pkg-config whisper.cpp ggml libomp
+      - name: Set keychain path
+        run: echo "KEYCHAIN_PATH=$RUNNER_TEMP/lesslimitless-signing.keychain-db" >> "$GITHUB_ENV"
       - name: Import Developer ID certificate
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
