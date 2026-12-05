@@ -56,7 +56,10 @@ public final class PendantClient: NSObject, ObservableObject {
     private var bootstrapSent = false
     private var bootstrapWriteSucceeded = false
     private var bootstrapEncryptionRetryCount = 0
-    private static let maximumBootstrapEncryptionRetries = 3
+    // Bonding needs the user to accept macOS's pairing prompt, so retries are spaced
+    // out (see `bootstrapRetryDelay`) to cover roughly half a minute.
+    private static let maximumBootstrapEncryptionRetries = 15
+    private static let bootstrapRetryDelay: Duration = .seconds(2)
     private var outboundQueue: [Data] = []
     private var writeInFlight = false
     private var messageIndex: UInt32 = 0
@@ -541,7 +544,16 @@ extension PendantClient: CBPeripheralDelegate {
                     self.bootstrapEncryptionRetryCount += 1
                     self.bootstrapSent = false
                     self.lastEvent = "Waiting for pendant pairing to complete"
-                    self.triggerPairingIfPossible()
+                    Task { @MainActor in
+                        try? await Task.sleep(for: Self.bootstrapRetryDelay)
+                        // No-op if the connection moved on (disconnected, replaced) meanwhile.
+                        guard self.isCurrent(peripheral) else { return }
+                        self.triggerPairingIfPossible()
+                    }
+                    return
+                }
+                if let attCode = (error as? CBATTError)?.code, bondingHandshakeCodes.contains(attCode) {
+                    self.failConnection("Pairing did not complete (\(error.localizedDescription)). Remove the pendant under System Settings > Bluetooth, then connect again and accept the pairing prompt.")
                     return
                 }
                 self.failConnection("Pendant write failed: \(error.localizedDescription)")
