@@ -15,6 +15,8 @@ public enum PendantCommand: Equatable, Sendable {
     case downloadFlashPages(batch: Bool, realTime: Bool)
     case getDeviceInfo
     case getDeviceStatus
+    /// Destructive: the pendant frees every flash page up to and including this index.
+    case deleteFlashPages(olderThanOrEqualToIndex: UInt32)
 }
 
 public struct PendantFragment: Equatable, Sendable {
@@ -35,7 +37,8 @@ public enum PendantWire {
     public static let maximumFragmentCount: UInt16 = 128
     public static let maximumPayloadBytes = 4 * 1_024 * 1_024
 
-    /// Encodes the safe, non-destructive subset of pendant commands.
+    /// Encodes pendant commands. `deleteFlashPages` is the one destructive command; callers
+    /// must only send it for pages already stored (see `StoredPageAckTracker`).
     public static func encodeApplicationCommand(
         _ command: PendantCommand,
         requestID: UInt32? = nil
@@ -55,6 +58,9 @@ public enum PendantWire {
             field = 14
         case .getDeviceStatus:
             field = 21
+        case let .deleteFlashPages(index):
+            field = 7
+            ProtobufWire.appendVarintField(1, value: UInt64(index), to: &body)
         }
 
         var application = Data()

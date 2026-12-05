@@ -38,6 +38,7 @@ public final class PendantClient: NSObject, ObservableObject {
     @Published public private(set) var storedPageCount = 0
     @Published public private(set) var pageVaultError: String?
     private var pageStoreFailureCount = 0
+    private var ackTracker = StoredPageAckTracker()
     /// True once no new page has arrived for `idleThreshold`, suggesting the pendant has
     /// finished streaming its stored backlog. The device sends no explicit "done" signal.
     @Published public private(set) var isSyncIdle = false
@@ -112,6 +113,7 @@ public final class PendantClient: NSObject, ObservableObject {
         bootstrapEncryptionRetryCount = 0
         pageStoreFailureCount = 0
         pageVaultError = nil
+        ackTracker = StoredPageAckTracker()
         guard state == .scanning || state == .disconnected else {
             lastEvent = "A pendant connection is already in progress"
             return
@@ -197,11 +199,29 @@ public final class PendantClient: NSObject, ObservableObject {
     /// detection: ponytail: a pendant slower than `idleThreshold` to start streaming
     /// returns early; syncing again picks up the rest.
     public func readStoredPagesUntilIdle() async {
+        ackTracker = StoredPageAckTracker()
         requestStoredPages()
         restartIdleDetection()
         while !isSyncIdle, state == .ready, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
+    }
+
+    /// Tells the pendant to free the flash pages this download stored in the vault, up
+    /// to the last page of an unbroken ascending run (see `StoredPageAckTracker`).
+    /// Pages after a failure, or everything if pages arrived out of order, stay on the
+    /// pendant for the next sync. Returns the number of pages freed.
+    @discardableResult
+    public func freeSyncedPages() -> Int {
+        guard let index = ackTracker.ackIndex, index <= UInt64(UInt32.max), ackTracker.storedCount > 0 else {
+            lastEvent = "Nothing was safe to free on the pendant"
+            return 0
+        }
+        let count = ackTracker.storedCount
+        send(.deleteFlashPages(olderThanOrEqualToIndex: UInt32(index)))
+        ackTracker = StoredPageAckTracker()
+        lastEvent = "Freed \(count) synced page(s) on the pendant"
+        return count
     }
 
     private func send(_ command: PendantCommand) {
@@ -521,6 +541,7 @@ extension PendantClient: CBPeripheralDelegate {
                     if let ingestor = self.pageIngestor,
                        let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
                         self.storedPageCount = await ingestor.recordCount()
+                        self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex)
                         self.lastEvent = ingestion.summary == nil
                             ? "Stored raw page; metadata needs review"
                             : "Stored pendant page locally"
@@ -532,6 +553,7 @@ extension PendantClient: CBPeripheralDelegate {
                     // a missing field, a disk error); say which, and how many, instead of
                     // blaming local storage for all of them.
                     self.pageStoreFailureCount += 1
+                    self.ackTracker.recordFailure()
                     self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
                     self.lastEvent = self.pageVaultError ?? "Local page vault error"
                 }

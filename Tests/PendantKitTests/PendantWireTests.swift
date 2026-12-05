@@ -24,6 +24,9 @@ final class PendantWireTests: XCTestCase {
             hex(PendantWire.encodeApplicationCommand(.getDeviceStatus, requestID: 7)),
             "aa0100f201020807"
         )
+        // DeleteFlashPage is field 7 of the command, with the index as varint field 1.
+        XCTAssertEqual(hex(PendantWire.encodeApplicationCommand(.deleteFlashPages(olderThanOrEqualToIndex: 7))), "3a020807")
+        XCTAssertEqual(hex(PendantWire.encodeApplicationCommand(.deleteFlashPages(olderThanOrEqualToIndex: 300))), "3a0308ac02")
     }
 
     func testKnownSingleFragmentEnvelope() throws {

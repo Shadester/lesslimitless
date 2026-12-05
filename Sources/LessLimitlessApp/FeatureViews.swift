@@ -438,6 +438,7 @@ struct PendantView: View {
                                 isSyncingToLibrary = true
                                 syncStatusText = "Reading pages from the pendant…"
                                 await client.readStoredPagesUntilIdle()
+                                if settings.freePendantStorageAfterSync { client.freeSyncedPages() }
                                 await importToLibrary()
                             }
                         }
@@ -643,6 +644,9 @@ struct SettingsView: View {
                     Text("5 minutes").tag(5.0)
                     Text("10 minutes").tag(10.0)
                 }
+                Toggle("Free pendant storage after syncing", isOn: $settings.freePendantStorageAfterSync)
+                Text("After a sync, the pendant is told it can delete the pages that are safely stored on this Mac. This cannot be undone: the copy on this Mac becomes the only one, and deleting a recording here deletes its audio for good. Pages that failed to store, or arrived out of order, are left on the pendant.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("The pendant stores only speech, so it cannot tell turning it off from a quiet stretch. A pause at least this long between speech starts a new recording; a shorter one keeps it in the same recording. Applies the next time you sync. Too short a value splits conversations at natural pauses.")
                     .font(.caption).foregroundStyle(.secondary)
             }

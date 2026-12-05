@@ -26,6 +26,8 @@ final class AppSettingsController: ObservableObject {
     @Published var transcriptionLanguage: TranscriptionLanguage { didSet { defaults.set(transcriptionLanguage.rawValue, forKey: Keys.transcriptionLanguage) } }
     /// Minutes of silence after which the next pendant audio starts a new recording.
     @Published var encounterGapMinutes: Double { didSet { defaults.set(encounterGapMinutes, forKey: Keys.encounterGapMinutes) } }
+    /// After a sync, tell the pendant to free the pages that are safely stored here.
+    @Published var freePendantStorageAfterSync: Bool { didSet { defaults.set(freePendantStorageAfterSync, forKey: Keys.freePendantStorage) } }
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
     @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
@@ -43,6 +45,7 @@ final class AppSettingsController: ObservableObject {
         static let whisperModel = "LessLimitless.whisperModel"
         static let transcriptionLanguage = "LessLimitless.transcriptionLanguage"
         static let encounterGapMinutes = "LessLimitless.encounterGapMinutes"
+        static let freePendantStorage = "LessLimitless.freePendantStorageAfterSync"
         static let llmEndpoint = "LessLimitless.llmEndpoint"
         static let llmModel = "LessLimitless.llmModel"
         static let autoSummarize = "LessLimitless.autoSummarize"
@@ -65,6 +68,7 @@ final class AppSettingsController: ObservableObject {
         transcriptionLanguage = defaults.string(forKey: Keys.transcriptionLanguage).flatMap(TranscriptionLanguage.init) ?? .auto
         let savedGap = defaults.double(forKey: Keys.encounterGapMinutes)
         encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
+        freePendantStorageAfterSync = defaults.bool(forKey: Keys.freePendantStorage)
         llmEndpoint = defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions"
         llmModel = defaults.string(forKey: Keys.llmModel) ?? ""
         // Summaries now also produce a title and a todo list, and no recording
