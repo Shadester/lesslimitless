@@ -14,7 +14,9 @@ Less Limitless connects to the pendant directly over Bluetooth Low Energy, store
 - **Mac capture** — ScreenCaptureKit system or per-app audio plus optional microphone input, written as recoverable CAF segments with a manifest.
 - **Cut the day into conversations** — split a recording at any transcript line, merge neighbours, or let your summary provider suggest where one conversation ends. Cuts are exact (page by page, about 1.4 s) and undoable.
 - **Local library and search** — durable recording metadata, notes, tags, transcript segments, generated artifacts, and diacritic-insensitive full-text search.
-- **Local transcription** — runs a user-supplied whisper.cpp-compatible executable through `Process`; no shell or network calls.
+- **Local transcription** — runs a user-supplied whisper.cpp-compatible executable through `Process`; no shell or network calls. The spoken language is detected across the whole recording and can be any language whisper knows, not only Swedish and English.
+- **Speakers** — [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on the Mac) works out who spoke when. whisper still writes the words; FluidAudio only adds the "Speaker 1", "Speaker 2" labels. Right-click a transcript line to rename a speaker; the names are used in the summary and the export.
+- **Summaries** — decisions, action items (with owner and due date), open questions and a title, from a transcript that carries timestamps and speakers. Long recordings are summarized in parts and merged.
 - **Optional LLM providers** — explicit OpenAI-compatible, text-only requests. HTTP is limited to loopback; remote providers require HTTPS; redirects and Limitless hosts are blocked.
 
 ## Privacy and safety
@@ -23,6 +25,7 @@ Less Limitless connects to the pendant directly over Bluetooth Low Energy, store
 - No telemetry, analytics, or remote logging.
 - Only one destructive pendant command is used: freeing pages already stored locally, and only if you turn on "free pendant storage after a sync". Reset, Wi-Fi, backend, and key-injection commands are not exposed.
 - Raw pendant data is preserved before parsing or decoding.
+- Speaker detection runs on the Mac. Its models download once from Hugging Face on first use; no audio or text is sent.
 - Local LLMs can run over loopback. External providers are opt-in and receive transcript text only.
 - Provider credentials are stored only in macOS Keychain; local settings persist endpoint/model paths but not the secret.
 
@@ -141,14 +144,14 @@ Pendant BLE ──> raw page vault ──> parser/session assembly ──> packe
 Mac system/app audio + microphone ──> recoverable CAF segments ──> durable library
 
 WAV/audio ──> local whisper.cpp process ──> timestamped transcript ──> local search
-                                                        └─> optional configured LLM
+         └──> FluidAudio diarization ──────────> speaker per line ──┘└─> optional configured LLM
 ```
 
 Key modules:
 
 - `Sources/PendantKit` — BLE protocol, vault, parsing, Opus/WAV, library, transcription, optional provider client.
 - `Sources/Domain` — durable recording, transcript, library, transcription, and provider models.
-- `Sources/LessLimitlessApp` — SwiftUI shell, Mac capture service, Record and Library views.
+- `Sources/LessLimitlessApp` — SwiftUI shell, Mac capture service, Record and Library views, speaker diarization (the only module that links FluidAudio, so the Linux build stays clean).
 - `Tests` — protocol, storage, decode, export, search, transcription, and provider tests.
 
 ## Current limitations

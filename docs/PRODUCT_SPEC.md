@@ -362,7 +362,7 @@ Requirements:
 - Support English first while retaining language fields and an upgrade path.
 - Run at a utility/background priority and pause under thermal pressure if appropriate.
 
-Speaker diarization is not an MVP promise. Keep optional speaker labels in the schema for future engines.
+Speaker diarization is done by FluidAudio on the Mac (labels "Speaker 1", "Speaker 2", renameable by hand) and is best effort: when it fails, the transcript is kept without speakers. Voice profiles that recognise the same person across recordings are still out of scope.
 
 ## 12. Optional LLM policy
 
