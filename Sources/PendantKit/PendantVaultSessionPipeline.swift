@@ -317,6 +317,12 @@ public struct PendantVaultSessionPipeline {
         return try ledger.remove(session.contributions.map(\.identity))
     }
 
+    /// The key of the first page of the encounter that `key` belongs to, as the assembler cuts it now.
+    /// A join is stored against this page, because it is the one that follows the cut.
+    public func currentEncounterKey(for key: String) -> String? {
+        loadAndAssemble().assembly.sessions.first(where: { Self.pageKeys(for: $0).contains(key) }).map(Self.encounterKey(for:))
+    }
+
     /// Where each page's audio starts inside its encounter's audio, in seconds. The encounter's audio is
     /// its pages' Opus packets joined end to end, so an offset is the sum of the packet lengths before it.
     /// Pages with no audio are left out.

@@ -13,6 +13,7 @@ struct LibraryView: View {
     @State private var selectedIDs: Set<UUID> = []
     @State private var openedID: UUID?
     @State private var showingDeleteSelectionConfirmation = false
+    @State private var mergeError: String?
 
     private var recordings: [LibraryRecording] {
         let base = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -119,6 +120,11 @@ struct LibraryView: View {
                     }
                 }
             }
+            .alert("Could not merge", isPresented: Binding(get: { mergeError != nil }, set: { if !$0 { mergeError = nil } })) {
+                Button("OK") { mergeError = nil }
+            } message: {
+                Text(mergeError ?? "")
+            }
             .confirmationDialog(
                 "Delete \(selectedIDs.count) selected recording(s)? Their audio, stored pendant pages, transcripts, summaries and tasks are removed permanently. This can't be undone.",
                 isPresented: $showingDeleteSelectionConfirmation,
@@ -156,6 +162,18 @@ struct LibraryView: View {
             Button("Copy as Markdown") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(picked.map { $0.markdown() }.joined(separator: "\n---\n\n"), forType: .string)
+            }
+            if picked.count >= 2 {
+                Button("Merge \(picked.count) Conversations") {
+                    Task {
+                        let merged = await library.mergePendantRecordings(
+                            ids: ids, encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                            job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                        )
+                        if merged { selectedIDs.removeAll() } else { mergeError = library.errorMessage ?? "Could not merge these recordings." }
+                    }
+                }
+                .disabled(library.isCuttingConversations || picked.contains { library.conversationEditBlocker(for: $0) != nil })
             }
             Divider()
             Button("Delete…", role: .destructive) {

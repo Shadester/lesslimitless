@@ -11,9 +11,22 @@ struct LibraryDetailView: View {
     @State private var baseline: RecordingEdits
     @State private var confirmingDeleteAudio = false
     @State private var confirmingDelete = false
+    @State private var showingSuggestions = false
+    @State private var cutNotice: String?
     @StateObject private var playback = LibraryPlaybackController()
 
-    private var isWorking: Bool { library.transcribingID == draft.id }
+    private var isWorking: Bool { library.transcribingID == draft.id || library.isCuttingConversations }
+    /// Why this recording can't be cut or merged, or nil if it can.
+    private var cutBlocker: String? { library.conversationEditBlocker(for: draft) }
+
+    /// The pendant recordings just before and after this one in time.
+    private var neighbors: (previous: LibraryRecording?, next: LibraryRecording?) {
+        let pendant = library.recordings
+            .filter { if case .pendant = $0.source { return true } else { return false } }
+            .sorted { $0.startedAt < $1.startedAt }
+        guard let index = pendant.firstIndex(where: { $0.id == draft.id }) else { return (nil, nil) }
+        return (index > 0 ? pendant[index - 1] : nil, index + 1 < pendant.count ? pendant[index + 1] : nil)
+    }
 
     init(recording: LibraryRecording) {
         _draft = State(initialValue: recording)
@@ -61,6 +74,16 @@ struct LibraryDetailView: View {
                         Button("Show Audio in Finder") { showInFinder() }
                             .disabled(draft.mediaRelativePath == nil)
                     }
+                    Section("Conversations") {
+                        Button("Split at Playhead") { splitAtPlayhead() }
+                            .disabled(cutBlocker != nil || !playback.isReady || isWorking)
+                        Button("Find Conversations…") { showingSuggestions = true }
+                            .disabled(cutBlocker != nil || draft.transcriptSegments.isEmpty || settings.summaryBackend == nil || isWorking)
+                        Button("Merge with Previous Conversation") { merge(with: neighbors.previous, isNext: false) }
+                            .disabled(cutBlocker != nil || neighbors.previous == nil || isWorking)
+                        Button("Merge with Next Conversation") { merge(with: neighbors.next, isNext: true) }
+                            .disabled(cutBlocker != nil || neighbors.next == nil || isWorking)
+                    }
                     Section("Redo") {
                         Button("Transcribe Again") { transcribe() }
                             .disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
@@ -80,6 +103,11 @@ struct LibraryDetailView: View {
             }
         }
         .focusedSceneValue(\.recordingActions, menuActions)
+        .sheet(isPresented: $showingSuggestions) {
+            if let backend = settings.summaryBackend {
+                ConversationSuggestionsSheet(recording: draft, backend: backend) { runCuts($0) }
+            }
+        }
         .confirmationDialog(
             "Delete the audio only? The audio is removed permanently. The transcript, summary, tasks and notes stay. This can't be undone.",
             isPresented: $confirmingDeleteAudio,
@@ -103,7 +131,9 @@ struct LibraryDetailView: View {
                 }
             }
         }
-        .task {
+        .task(id: draft.mediaRelativePath) {
+            // Also runs again when a cut or merge gives this recording new audio.
+            playback.stop()
             if let url = await library.mediaURL(for: draft) { playback.load(url) }
         }
         .task(id: editable) {
@@ -141,6 +171,10 @@ struct LibraryDetailView: View {
                 .font(.largeTitle.bold())
                 .textFieldStyle(.plain)
             Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
+            if let cutNotice { Text(cutNotice).font(.caption).foregroundStyle(.secondary) }
+            if let blocker = cutBlocker, case .pendant = draft.source {
+                Text(blocker).font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -193,6 +227,9 @@ struct LibraryDetailView: View {
     @ViewBuilder
     private var transcriptBody: some View {
         Text("Transcript").font(.headline)
+        if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
+            Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
+        }
         if draft.transcriptSegments.isEmpty {
             Text(transcriptEmptyState).foregroundStyle(.secondary)
         } else {
@@ -227,6 +264,12 @@ struct LibraryDetailView: View {
         .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .onTapGesture { playback.seek(to: segment.startTime) }
+        .contextMenu {
+            if cutBlocker == nil {
+                Button("Start a New Conversation Here") { runCuts([ConversationCutRequest(time: segment.startTime, title: nil)]) }
+                    .disabled(isWorking)
+            }
+        }
     }
 
     private var playerBar: some View {
@@ -282,10 +325,40 @@ struct LibraryDetailView: View {
             togglePlayback: playback.isReady ? { playback.toggle() } : nil,
             skipBack: playback.isReady ? { playback.skip(by: -15) } : nil,
             skipForward: playback.isReady ? { playback.skip(by: 15) } : nil,
+            splitAtPlayhead: cutBlocker == nil && playback.isReady && !isWorking ? { splitAtPlayhead() } : nil,
+            mergeWithNext: cutBlocker == nil && neighbors.next != nil && !isWorking ? { merge(with: neighbors.next, isNext: true) } : nil,
             copyMarkdown: { copyMarkdown() },
             showInFinder: draft.mediaRelativePath != nil ? { showInFinder() } : nil,
             delete: { confirmingDelete = true }
         )
+    }
+
+    private func splitAtPlayhead() {
+        runCuts([ConversationCutRequest(time: playback.currentTime, title: nil)])
+    }
+
+    private func runCuts(_ requests: [ConversationCutRequest]) {
+        cutNotice = nil
+        Task {
+            let done = await library.splitPendantRecording(
+                draft, at: requests, encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+            )
+            cutNotice = done ? "Cut into separate conversations. The new ones are in the Library, in time order." : (library.errorMessage ?? "Could not cut this recording.")
+        }
+    }
+
+    private func merge(with other: LibraryRecording?, isNext: Bool) {
+        guard let other else { return }
+        cutNotice = nil
+        Task {
+            let done = await library.mergePendantRecordings(
+                ids: [draft.id, other.id], encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+            )
+            guard done else { cutNotice = library.errorMessage ?? "Could not merge these recordings."; return }
+            if isNext { cutNotice = "Merged with the next conversation." } else { dismiss() }
+        }
     }
 
     private func copyMarkdown() {

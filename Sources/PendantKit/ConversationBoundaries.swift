@@ -32,11 +32,16 @@ public struct ConversationBoundaries: Sendable, Equatable {
 
     /// Make these pages continue the conversation before them: undoes a cut of ours, or else overrides the silence gap.
     public mutating func join(at keys: [String]) throws {
-        var split = splitBefore, join = joinBefore
+        let result = Self.joined(splitBefore, joinBefore, keys)
+        try save(split: result.split, join: result.join)
+    }
+
+    private static func joined(_ split: Set<String>, _ join: Set<String>, _ keys: [String]) -> (split: Set<String>, join: Set<String>) {
+        var split = split, join = join
         for key in keys {
             if split.remove(key) == nil { join.insert(key) }
         }
-        try save(split: split, join: join)
+        return (split, join)
     }
 
     private mutating func save(split: Set<String>, join: Set<String>) throws {
@@ -45,6 +50,16 @@ public struct ConversationBoundaries: Sendable, Equatable {
         try data.write(to: fileURL, options: .atomic)
         splitBefore = split
         joinBefore = join
+    }
+
+    /// An assembler for how things would be after `join(at: keys)`, to look before committing to it.
+    public func assembler(encounterGapMilliseconds: UInt64, afterJoining keys: [String]) -> PendantSessionAssembler {
+        let result = Self.joined(splitBefore, joinBefore, keys)
+        return PendantSessionAssembler(
+            encounterGapMilliseconds: encounterGapMilliseconds,
+            forcedSplitKeys: result.split,
+            suppressedSplitKeys: result.join
+        )
     }
 
     /// An assembler that applies these cuts and joins.

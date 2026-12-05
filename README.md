@@ -12,6 +12,7 @@ Less Limitless connects to the pendant directly over Bluetooth Low Energy, store
 - **Safe local sync** — raw flash pages are hash-verified, stored atomically, and the pendant is never told to delete anything until they are safely stored. Freeing pendant storage after a sync is an opt-in setting and is off by default.
 - **Pendant audio pipeline** — bounded protobuf parsing, session grouping, Opus packet provenance, libopus decode, and WAV export.
 - **Mac capture** — ScreenCaptureKit system or per-app audio plus optional microphone input, written as recoverable CAF segments with a manifest.
+- **Cut the day into conversations** — split a recording at any transcript line, merge neighbours, or let your summary provider suggest where one conversation ends. Cuts are exact (page by page, about 1.4 s) and undoable.
 - **Local library and search** — durable recording metadata, notes, tags, transcript segments, generated artifacts, and diacritic-insensitive full-text search.
 - **Local transcription** — runs a user-supplied whisper.cpp-compatible executable through `Process`; no shell or network calls.
 - **Optional LLM providers** — explicit OpenAI-compatible, text-only requests. HTTP is limited to loopback; remote providers require HTTPS; redirects and Limitless hosts are blocked.

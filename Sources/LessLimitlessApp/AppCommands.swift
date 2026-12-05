@@ -41,6 +41,10 @@ struct AppCommands: Commands {
             Button("Forward 15 Seconds") { recording?.skipForward?() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(recording?.skipForward == nil)
             Divider()
+            Button("Split Conversation at Playhead") { recording?.splitAtPlayhead?() }
+                .keyboardShortcut("k").disabled(recording?.splitAtPlayhead == nil)
+            Button("Merge with Next Conversation") { recording?.mergeWithNext?() }.disabled(recording?.mergeWithNext == nil)
+            Divider()
             Button("Copy as Markdown") { recording?.copyMarkdown?() }
                 .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(recording?.copyMarkdown == nil)
             Button("Show Audio in Finder") { recording?.showInFinder?() }.disabled(recording?.showInFinder == nil)

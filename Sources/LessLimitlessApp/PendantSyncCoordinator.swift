@@ -16,7 +16,7 @@ final class PendantSyncCoordinator: ObservableObject {
 
     /// Read everything stored on the pendant, free it if the setting says so, then import.
     func sync(client: PendantClient, library: LibraryController, settings: AppSettingsController, automatic: Bool = false) async {
-        guard phase == nil, client.state == .ready else { return }
+        guard phase == nil, client.state == .ready, !library.isCuttingConversations else { return }
         statusText = nil
         phase = .reading
         await client.readStoredPagesUntilIdle()

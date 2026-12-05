@@ -1,5 +1,6 @@
 import COpus
 import Foundation
+import Domain
 import XCTest
 @testable import PendantKit
 
@@ -62,6 +63,27 @@ final class ConversationCuttingTests: XCTestCase {
         XCTAssertEqual(report.exportedSessions.count, 2)
         XCTAssertTrue(report.exportedSessions[0].pageKeys.isDisjoint(with: report.exportedSessions[1].pageKeys))
         XCTAssertEqual(split.pageAudioOffsets(forEncounterKey: identities[2].stableKey).map(\.startSeconds), [0, 0.02])
+
+        // The library relies on this: the new recording's key is the page the cut was stored against,
+        // the original recording (keyed by the old first page) still matches only the first half,
+        // and after a merge both recordings match the one joined session, where the earlier one wins.
+        XCTAssertEqual(report.exportedSessions[1].encounterKey, identities[2].stableKey)
+        XCTAssertEqual(split.currentEncounterKey(for: identities[3].stableKey), identities[2].stableKey)
+        let original = LibraryRecording(title: "orig", source: .pendant(deviceName: "d"), startedAt: Date(timeIntervalSince1970: 1), pendantEncounterKey: firstKey)
+        let second = LibraryRecording(title: "second", source: .pendant(deviceName: "d"), startedAt: Date(timeIntervalSince1970: 3), pendantEncounterKey: identities[2].stableKey)
+        XCTAssertEqual([second, original].recordingForPendantEncounter(keys: report.exportedSessions[0].pageKeys, startedAt: nil)?.title, "orig")
+        XCTAssertEqual([second, original].recordingForPendantEncounter(keys: report.exportedSessions[1].pageKeys, startedAt: nil)?.title, "second")
+        var joined = boundaries
+        try joined.join(at: [identities[2].stableKey])
+        XCTAssertTrue(joined.splitBefore.isEmpty)
+        let mergedReport = try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: joined.assembler(encounterGapMilliseconds: 120_000))
+            .exportToLibrary(wavRootURL: wavs)
+        XCTAssertEqual(mergedReport.exportedSessions.count, 1)
+        XCTAssertEqual([second, original].recordingForPendantEncounter(keys: mergedReport.exportedSessions[0].pageKeys, startedAt: nil)?.title, "orig")
+        // A merge looks before it commits: the hypothetical assembler matches what joining then does.
+        let preview = boundaries.assembler(encounterGapMilliseconds: 120_000, afterJoining: [identities[2].stableKey])
+        XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: preview)
+            .pageAudioOffsets(forEncounterKey: firstKey).map(\.startSeconds), [0, 0.02, 0.06, 0.08])
 
         // Removing the second half's pages leaves the first half's pages in the vault.
         XCTAssertEqual(try split.removePages(forEncounterKey: identities[2].stableKey), 2)

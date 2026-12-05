@@ -13,6 +13,8 @@ struct RecordingActions {
     var togglePlayback: (() -> Void)?
     var skipBack: (() -> Void)?
     var skipForward: (() -> Void)?
+    var splitAtPlayhead: (() -> Void)?
+    var mergeWithNext: (() -> Void)?
     var copyMarkdown: (() -> Void)?
     var showInFinder: (() -> Void)?
     var delete: (() -> Void)?
