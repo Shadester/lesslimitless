@@ -45,6 +45,8 @@ jobs:
       - name: Test
         run: swift test -c release
       - name: Build, sign, notarize, and package
+        # notarytool once hung connecting to Apple for 19 minutes; fail fast so it can be re-dispatched.
+        timeout-minutes: 40
         env:
           VERSION: ${{ github.ref_name }}
         run: |

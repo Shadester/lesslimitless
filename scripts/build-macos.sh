@@ -188,6 +188,11 @@ if (( MAKE_DMG )); then
   ln -s /Applications "$STAGE/Applications"
   hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
   rm -rf "$STAGE"
+  # Gatekeeper checks the disk image's own signature when it is opened, not just the app inside.
+  if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+    codesign --verify --verbose=2 "$DMG"
+  fi
   OUTPUT="$DMG"
 fi
 
