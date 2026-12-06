@@ -596,7 +596,8 @@ extension PendantClient: CBPeripheralDelegate {
                         // Only a page counts as the pendant still sending; status messages arrive all the time.
                         self.restartIdleDetection()
                         self.storedPageCount = await ingestor.recordCount()
-                        self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex)
+                        // protobuf3 leaves a 0 off the wire, so the pendant's very first page has no index field; the ingestor reads it as 0 too.
+                        self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0)
                         self.syncPagesReceived += 1
                         if case .stored = ingestion.result { self.syncPagesNew += 1 }
                         self.lastEvent = ingestion.summary == nil
