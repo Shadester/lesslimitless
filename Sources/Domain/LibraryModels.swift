@@ -77,6 +77,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// The transcript is right for the audio from 0 to this many seconds. When the audio grows at the end, only
     /// the rest needs transcribing. Nil: unknown, so the whole audio is transcribed again.
     public var transcribedThrough: TimeInterval?
+    /// Left out of transcription on purpose (the rest of a recording after a conversation was cut out of it).
+    /// A manual transcription clears it.
+    public var skipTranscription: Bool
     /// Real names for diarized labels, e.g. ["Speaker 1": "Anna"], as far as the summary could tell.
     public var speakerNames: [String: String]
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
@@ -111,6 +114,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         hiddenSegmentIDs: Set<UUID> = [],
         clockAnchors: [ClockAnchor] = [],
         transcribedThrough: TimeInterval? = nil,
+        skipTranscription: Bool = false,
         language: String? = nil,
         pendantEncounterKey: String? = nil
     ) {
@@ -135,13 +139,14 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.hiddenSegmentIDs = hiddenSegmentIDs
         self.clockAnchors = clockAnchors
         self.transcribedThrough = transcribedThrough
+        self.skipTranscription = skipTranscription
         self.language = language
         self.pendantEncounterKey = pendantEncounterKey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, clockAnchors, transcribedThrough, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -172,6 +177,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             hiddenSegmentIDs: try values.decodeIfPresent(Set<UUID>.self, forKey: .hiddenSegmentIDs) ?? [],
             clockAnchors: try values.decodeIfPresent([ClockAnchor].self, forKey: .clockAnchors) ?? [],
             transcribedThrough: try values.decodeIfPresent(TimeInterval.self, forKey: .transcribedThrough),
+            skipTranscription: try values.decodeIfPresent(Bool.self, forKey: .skipTranscription) ?? false,
             language: try values.decodeIfPresent(String.self, forKey: .language),
             pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey)
         )

@@ -377,6 +377,47 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(recording.transcript().count, 3)
     }
 
+    func testBurstsAndTheClockToAudioMapping() throws {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        func anchor(_ offset: Double, _ wall: Double) -> ClockAnchor { ClockAnchor(audioOffset: offset, wallTime: t.addingTimeInterval(wall)) }
+        // Burst 1: audio 0-3 at clock 0-3. Then 57 s of silence. Burst 2: audio 3-6 at clock 60-63.
+        var recording = LibraryRecording(title: "T", source: .systemAudio, startedAt: t)
+        recording.clockAnchors = [anchor(0, 0), anchor(1.5, 1.5), anchor(3, 60), anchor(4.5, 61.5)]
+        let bursts = recording.bursts(audioSeconds: 6)
+        XCTAssertEqual(bursts.count, 2)
+        XCTAssertEqual(bursts[0].audioEnd, 3)
+        XCTAssertEqual(bursts[0].wallEnd, t.addingTimeInterval(3))
+        XCTAssertEqual(bursts[1].audioStart, 3)
+        XCTAssertEqual(bursts[1].wallEnd, t.addingTimeInterval(63))
+        XCTAssertEqual(recording.wallSpan(audioSeconds: 6), DateInterval(start: t, end: t.addingTimeInterval(63)))
+
+        // Inside a burst, both edges agree.
+        XCTAssertEqual(recording.audioOffset(atWallClock: t.addingTimeInterval(61), edge: .start, audioSeconds: 6), 4)
+        XCTAssertEqual(recording.audioOffset(atWallClock: t.addingTimeInterval(61), edge: .end, audioSeconds: 6), 4)
+        // In the gap: a start moves forward to the next burst, an end back to the previous one.
+        XCTAssertEqual(recording.audioOffset(atWallClock: t.addingTimeInterval(30), edge: .start, audioSeconds: 6), 3)
+        XCTAssertEqual(recording.audioOffset(atWallClock: t.addingTimeInterval(30), edge: .end, audioSeconds: 6), 3)
+        // Outside the recording.
+        XCTAssertEqual(recording.audioOffset(atWallClock: t.addingTimeInterval(-10), edge: .start, audioSeconds: 6), 0)
+        XCTAssertNil(recording.audioOffset(atWallClock: t.addingTimeInterval(-10), edge: .end, audioSeconds: 6))
+        XCTAssertEqual(recording.audioOffset(atWallClock: t.addingTimeInterval(500), edge: .end, audioSeconds: 6), 6)
+        XCTAssertNil(recording.audioOffset(atWallClock: t.addingTimeInterval(500), edge: .start, audioSeconds: 6))
+
+        // No anchors: one burst from the start.
+        let plain = LibraryRecording(title: "P", source: .systemAudio, startedAt: t, endedAt: t.addingTimeInterval(100))
+        XCTAssertEqual(plain.bursts().count, 1)
+        XCTAssertEqual(plain.audioOffset(atWallClock: t.addingTimeInterval(40), edge: .start), 40)
+
+        // Which recordings touch a stretch of time.
+        let day = DateInterval(start: t.addingTimeInterval(50), end: t.addingTimeInterval(80))
+        XCTAssertEqual([recording, plain].overlapping(day, audioSeconds: { $0.title == "T" ? 6 : nil }).map(\.title), ["T", "P"])
+        XCTAssertTrue([recording].overlapping(DateInterval(start: t.addingTimeInterval(70), end: t.addingTimeInterval(80)), audioSeconds: { _ in 6 }).isEmpty)
+
+        // An old file has no skip flag.
+        let decoded = try JSONDecoder().decode(LibraryRecording.self, from: JSONEncoder().encode(recording))
+        XCTAssertFalse(decoded.skipTranscription)
+    }
+
     func testAudioThatOnlyGrewAtTheEndKeepsItsFirstPages() {
         let t = Date(timeIntervalSince1970: 1_800_000_000)
         let old = [ClockAnchor(audioOffset: 0, wallTime: t), ClockAnchor(audioOffset: 1.5, wallTime: t.addingTimeInterval(1.5))]

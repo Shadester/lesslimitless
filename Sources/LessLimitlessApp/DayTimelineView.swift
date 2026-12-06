@@ -1,0 +1,404 @@
+import Domain
+import PendantKit
+import SwiftUI
+
+/// One recording on the day's lane: where its sound falls on the clock.
+private struct DayBlock: Identifiable {
+    let recording: LibraryRecording
+    let span: DateInterval
+    let bursts: [Burst]
+    var id: UUID { recording.id }
+}
+
+private enum DayZoom: String, CaseIterable, Identifiable {
+    case fit, four, sixteen
+    var id: Self { self }
+    var label: String {
+        switch self {
+        case .fit: "Fit"
+        case .four: "4×"
+        case .sixteen: "16×"
+        }
+    }
+    var factor: Double {
+        switch self {
+        case .fit: 1
+        case .four: 4
+        case .sixteen: 16
+        }
+    }
+}
+
+/// The day as a lane from the first sound to the last: every recording a block, its bursts drawn inside it with their
+/// loudness. Drag to pick a stretch, then cut it out as a conversation before anything is transcribed.
+struct DayTimelineView: View {
+    @EnvironmentObject private var library: LibraryController
+    @EnvironmentObject private var settings: AppSettingsController
+    @State private var day = Calendar.current.startOfDay(for: Date())
+    @State private var pickedInitialDay = false
+    @State private var zoom: DayZoom = .fit
+    @State private var selection: DateInterval?
+    @State private var openedID: UUID?
+    @State private var title = ""
+    @State private var levels: [UUID: [UInt8]] = [:]
+    @State private var audioSeconds: [UUID: TimeInterval] = [:]
+    @State private var loadedPath: [UUID: String] = [:]
+
+    private var dayInterval: DateInterval {
+        DateInterval(start: day, end: Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400))
+    }
+
+    private var blocks: [DayBlock] {
+        let withAudio = library.recordings.filter { $0.mediaRelativePath != nil }
+        let seconds = audioSeconds
+        return withAudio.overlapping(dayInterval, audioSeconds: { seconds[$0.id] }).compactMap { recording -> DayBlock? in
+            guard let span = recording.wallSpan(audioSeconds: seconds[recording.id]) else { return nil }
+            let clipped = span.intersection(with: dayInterval) ?? span
+            return DayBlock(recording: recording, span: clipped, bursts: recording.bursts(audioSeconds: seconds[recording.id]))
+        }
+    }
+
+    /// First sound to last sound of the day, with a little room at both ends.
+    private var laneRange: DateInterval? {
+        let all = blocks
+        guard let start = all.map(\.span.start).min(), let end = all.map(\.span.end).max() else { return nil }
+        let pad = Swift.max(60, end.timeIntervalSince(start) * 0.02)
+        return DateInterval(start: start.addingTimeInterval(-pad), end: end.addingTimeInterval(pad))
+    }
+
+    private var loadKey: String {
+        blocks.map { "\($0.id)|\($0.recording.mediaRelativePath ?? "")" }.joined(separator: ",")
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                header
+                Divider()
+                content
+            }
+            .navigationTitle("Day")
+            .navigationDestination(item: $openedID) { id in
+                if let recording = library.recordings.first(where: { $0.id == id }) { LibraryDetailView(recording: recording) }
+            }
+        }
+        .task { pickInitialDay() }
+        .task(id: loadKey) { await loadLevels() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let range = laneRange {
+            DayLane(blocks: blocks, levels: levels, range: range, zoom: zoom.factor, selection: $selection, onOpen: { openedID = $0 })
+            Divider()
+            actionBar
+        } else {
+            ContentUnavailableView("No recordings this day", systemImage: "calendar", description: Text("Pick another day, or sync your pendant."))
+        }
+    }
+
+    // MARK: header
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Button { moveDay(by: -1) } label: { Image(systemName: "chevron.left") }
+            DatePicker("Day", selection: Binding(get: { day }, set: { day = Calendar.current.startOfDay(for: $0); selection = nil }),
+                       displayedComponents: .date)
+                .labelsHidden()
+            Button { moveDay(by: 1) } label: { Image(systemName: "chevron.right") }
+            Button("Today") { day = Calendar.current.startOfDay(for: Date()); selection = nil }
+            Spacer()
+            legend
+            Picker("Zoom", selection: $zoom) {
+                ForEach(DayZoom.allCases) { (item: DayZoom) in Text(item.label).tag(item) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        }
+        .padding(10)
+    }
+
+    private var legend: some View {
+        HStack(spacing: 10) {
+            legendItem("Transcribed", .accentColor)
+            legendItem("Waiting", .orange)
+            legendItem("Not transcribed", .gray)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private func legendItem(_ text: String, _ color: Color) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 10, height: 10)
+            Text(text)
+        }
+    }
+
+    // MARK: actions
+
+    /// The one recording that contains the whole selection, if there is one.
+    private var selectedBlock: DayBlock? {
+        guard let selection else { return nil }
+        return blocks.first { $0.span.start <= selection.start.addingTimeInterval(1) && $0.span.end >= selection.end.addingTimeInterval(-1) }
+    }
+
+    private func canCut(_ recording: LibraryRecording) -> Bool {
+        library.conversationEditBlocker(for: recording) == nil
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 12) {
+            if let selection {
+                Text("\(Self.time(selection.start))–\(Self.time(selection.end)) · \(Self.length(selection.duration))")
+                    .font(.callout.monospacedDigit())
+                if let block = selectedBlock {
+                    selectionActions(block, selection)
+                } else {
+                    Text("Select inside one recording to cut it out.").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Clear") { self.selection = nil }
+            } else {
+                Text("Drag along the lane to select a stretch. Click a recording to select all of it.").foregroundStyle(.secondary)
+                Spacer()
+            }
+        }
+        .padding(10)
+        .background(.bar)
+    }
+
+    @ViewBuilder
+    private func selectionActions(_ block: DayBlock, _ selection: DateInterval) -> some View {
+        let cuttable = canCut(block.recording)
+        TextField("Title of the conversation", text: $title)
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: 260)
+        Button("Cut Out as Conversation") { cut(block.recording, selection) }
+            .disabled(!cuttable || library.isCuttingConversations)
+            .help(cuttable ? "Makes this stretch its own recording. The rest is kept, but not transcribed." : (library.conversationEditBlocker(for: block.recording) ?? ""))
+        Button("Open") { openedID = block.recording.id }
+        if block.recording.processingState != .ready && block.recording.processingState != .processing {
+            Button("Transcribe") { transcribe(block.recording) }
+                .disabled(settings.transcriptionJobTemplate == nil)
+        }
+    }
+
+    private func cut(_ recording: LibraryRecording, _ selection: DateInterval) {
+        let name = title
+        Task {
+            let done = await library.cutRange(
+                of: recording, from: selection.start, to: selection.end, title: name,
+                encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                job: settings.transcriptionJobTemplate,
+                summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+            )
+            if done { self.selection = nil; title = "" }
+        }
+    }
+
+    private func transcribe(_ recording: LibraryRecording) {
+        guard let job = settings.transcriptionJobTemplate else { return }
+        Task { await library.transcribe(recording, job: job) }
+    }
+
+    // MARK: data
+
+    private func moveDay(by days: Int) {
+        day = Calendar.current.date(byAdding: .day, value: days, to: day) ?? day
+        selection = nil
+    }
+
+    private func pickInitialDay() {
+        guard !pickedInitialDay else { return }
+        pickedInitialDay = true
+        if let newest = library.recordings.filter({ $0.mediaRelativePath != nil }).map(\.startedAt).max() {
+            day = Calendar.current.startOfDay(for: newest)
+        }
+    }
+
+    private func loadLevels() async {
+        for block in blocks {
+            let recording = block.recording
+            guard let path = recording.mediaRelativePath, loadedPath[recording.id] != path,
+                  let url = await library.mediaURL(for: recording) else { continue }
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LessLimitless/levels")
+            let result = await Task.detached(priority: .utility) { () -> (TimeInterval?, [UInt8]?) in
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+                return (WAVInfo.seconds(of: url), AudioLevels.cachedPerSecond(of: url, cacheKey: "\(path)|\(size ?? 0)", cacheDirectory: caches))
+            }.value
+            if let seconds = result.0 { audioSeconds[recording.id] = seconds }
+            if let values = result.1 { levels[recording.id] = values }
+            loadedPath[recording.id] = path
+        }
+    }
+
+    static func time(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
+        return String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+    }
+
+    static func length(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds.rounded())
+        return total >= 3600 ? String(format: "%d h %02d min", total / 3600, total % 3600 / 60) : String(format: "%d min %02d s", total / 60, total % 60)
+    }
+}
+
+/// The drawn lane: hour ticks, one block per recording, bursts and loudness inside, and the selection.
+private struct DayLane: View {
+    let blocks: [DayBlock]
+    let levels: [UUID: [UInt8]]
+    let range: DateInterval
+    let zoom: Double
+    @Binding var selection: DateInterval?
+    let onOpen: (UUID) -> Void
+    private let height: CGFloat = 170
+
+    var body: some View {
+        GeometryReader { proxy in
+            ScrollView(.horizontal) {
+                let width = Swift.max(proxy.size.width, proxy.size.width * zoom)
+                canvas(width: width)
+                    .frame(width: width, height: height)
+                    .gesture(drag(width: width))
+                    .gesture(taps(width: width))
+            }
+            .frame(height: height + 16)
+        }
+        .frame(height: height + 16)
+    }
+
+    private func canvas(width: CGFloat) -> some View {
+        Canvas { context, size in
+            drawTicks(&context, size)
+            for block in blocks { drawBlock(&context, block, size) }
+            drawSelection(&context, size)
+        }
+    }
+
+    // MARK: time and position
+
+    private func x(_ date: Date, _ width: CGFloat) -> CGFloat {
+        CGFloat(date.timeIntervalSince(range.start) / range.duration) * width
+    }
+
+    private func date(_ x: CGFloat, _ width: CGFloat) -> Date {
+        range.start.addingTimeInterval(Double(Swift.max(0, Swift.min(width, x)) / width) * range.duration)
+    }
+
+    private func drag(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 4).onChanged { value in
+            let a = date(value.startLocation.x, width), b = date(value.location.x, width)
+            selection = DateInterval(start: Swift.min(a, b), end: Swift.max(a, b))
+        }
+    }
+
+    /// A click selects the recording under it; a double click opens it.
+    private func taps(width: CGFloat) -> some Gesture {
+        SpatialTapGesture(count: 2).onEnded { tap in
+            if let block = block(at: tap.location.x, width) { onOpen(block.id) }
+        }
+        .exclusively(before: SpatialTapGesture(count: 1).onEnded { tap in
+            selection = block(at: tap.location.x, width)?.span
+        })
+    }
+
+    private func block(at x: CGFloat, _ width: CGFloat) -> DayBlock? {
+        let when = date(x, width)
+        return blocks.first { $0.span.start <= when && when <= $0.span.end }
+    }
+
+    // MARK: drawing
+
+    private func color(for recording: LibraryRecording) -> Color {
+        if recording.skipTranscription { return .gray }
+        switch recording.processingState {
+        case .ready: return recording.transcriptSegments.isEmpty ? .gray : .accentColor
+        case .captured, .queued, .processing: return .orange
+        case .failed: return .red
+        }
+    }
+
+    private func drawTicks(_ context: inout GraphicsContext, _ size: CGSize) {
+        let steps: [Double] = [60, 300, 900, 1800, 3600, 7200]
+        let perSecond = Double(size.width) / range.duration
+        let step = steps.first { $0 * perSecond >= 80 } ?? 7200
+        let calendar = Calendar.current
+        var tick = calendar.date(bySetting: .second, value: 0, of: range.start) ?? range.start
+        tick = Date(timeIntervalSinceReferenceDate: (tick.timeIntervalSinceReferenceDate / step).rounded(.up) * step)
+        while tick <= range.end {
+            let px = x(tick, size.width)
+            var line = Path()
+            line.move(to: CGPoint(x: px, y: 16))
+            line.addLine(to: CGPoint(x: px, y: size.height))
+            context.stroke(line, with: .color(.secondary.opacity(0.25)), lineWidth: 0.5)
+            let parts = calendar.dateComponents([.hour, .minute], from: tick)
+            let label = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+            context.draw(Text(label).font(.caption2.monospacedDigit()).foregroundStyle(.secondary), at: CGPoint(x: px + 3, y: 1), anchor: .topLeading)
+            tick = tick.addingTimeInterval(step)
+        }
+    }
+
+    private func drawBlock(_ context: inout GraphicsContext, _ block: DayBlock, _ size: CGSize) {
+        let tint = color(for: block.recording)
+        let left = x(block.span.start, size.width), right = x(block.span.end, size.width)
+        let top: CGFloat = 20, bottom = size.height - 4
+        let frame = CGRect(x: left, y: top, width: Swift.max(2, right - left), height: bottom - top)
+        context.fill(Path(roundedRect: frame, cornerRadius: 6), with: .color(tint.opacity(0.12)))
+        context.stroke(Path(roundedRect: frame, cornerRadius: 6), with: .color(tint.opacity(0.7)), lineWidth: 1)
+        let values = levels[block.id]
+        let scale = Self.scale(of: values)
+        for burst in block.bursts {
+            drawBurst(&context, burst, values: values, scale: scale, tint: tint, size: size, top: top + 14, bottom: bottom - 2)
+        }
+        if frame.width > 70 {
+            let name = block.recording.title
+            context.draw(Text(name).font(.caption2).foregroundStyle(tint), at: CGPoint(x: frame.minX + 5, y: frame.minY + 2), anchor: .topLeading)
+        }
+    }
+
+    private func drawBurst(
+        _ context: inout GraphicsContext, _ burst: Burst, values: [UInt8]?, scale: ClosedRange<Double>,
+        tint: Color, size: CGSize, top: CGFloat, bottom: CGFloat
+    ) {
+        let left = x(burst.wallStart, size.width), right = x(burst.wallEnd, size.width)
+        let columns = Swift.max(1, Int((right - left).rounded(.up)))
+        let seconds = burst.audioEnd - burst.audioStart
+        var bars = Path()
+        for column in 0..<columns {
+            let from = burst.audioStart + seconds * Double(column) / Double(columns)
+            let to = Swift.max(from + 1, burst.audioStart + seconds * Double(column + 1) / Double(columns))
+            let level = Self.peak(values, from: from, to: to, scale: scale)
+            let barHeight = Swift.max(1.5, (bottom - top) * CGFloat(level))
+            bars.addRect(CGRect(x: left + CGFloat(column), y: bottom - barHeight, width: 1, height: barHeight))
+        }
+        context.fill(bars, with: .color(tint.opacity(values == nil ? 0.35 : 0.85)))
+    }
+
+    private func drawSelection(_ context: inout GraphicsContext, _ size: CGSize) {
+        guard let selection else { return }
+        let left = x(selection.start, size.width), right = x(selection.end, size.width)
+        let frame = CGRect(x: left, y: 16, width: Swift.max(1, right - left), height: size.height - 16)
+        context.fill(Path(frame), with: .color(.accentColor.opacity(0.18)))
+        context.stroke(Path(frame), with: .color(.accentColor), lineWidth: 1.5)
+    }
+
+    // MARK: levels
+
+    /// The quiet and loud ends of a recording's levels, so bars use the full height whatever the volume.
+    private static func scale(of values: [UInt8]?) -> ClosedRange<Double> {
+        guard let values, values.count > 10 else { return 0...255 }
+        let sorted = values.sorted()
+        let low = Double(sorted[sorted.count / 10]), high = Double(sorted[sorted.count * 98 / 100])
+        return low...Swift.max(high, low + 1)
+    }
+
+    private static func peak(_ values: [UInt8]?, from: Double, to: Double, scale: ClosedRange<Double>) -> Double {
+        guard let values, !values.isEmpty else { return 0.4 }
+        let start = Swift.max(0, Int(from)), end = Swift.min(values.count, Swift.max(start + 1, Int(to.rounded(.up))))
+        guard start < end else { return 0 }
+        let loudest = Double(values[start..<end].max() ?? 0)
+        return Swift.max(0, Swift.min(1, (loudest - scale.lowerBound) / (scale.upperBound - scale.lowerBound)))
+    }
+}

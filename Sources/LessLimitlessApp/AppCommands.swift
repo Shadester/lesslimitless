@@ -20,6 +20,7 @@ struct AppCommands: Commands {
             if settings.showMacRecording {
                 Button("Record") { navigation.destination = .record }.keyboardShortcut("4")
             }
+            Button("Day") { navigation.destination = .day }.keyboardShortcut("5")
         }
         CommandMenu("Pendant") {
             Button("Sync Now") {

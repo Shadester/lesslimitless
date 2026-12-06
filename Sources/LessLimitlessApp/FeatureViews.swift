@@ -290,7 +290,9 @@ private struct LibraryRecordingRow: View {
     private var statusText: String {
         switch recording.processingState {
         case .ready: "No speech detected"
-        case .captured, .queued: recording.mediaRelativePath == nil ? "No audio" : "Waiting to be transcribed"
+        case .captured, .queued:
+            recording.mediaRelativePath == nil ? "No audio"
+                : (recording.skipTranscription ? "Not transcribed. Open it and choose Transcribe." : "Waiting to be transcribed")
         case .processing: "Transcribing…"
         case .failed: "Transcription failed. Right-click and choose Transcribe Again."
         }

@@ -55,6 +55,7 @@ struct AppShellView: View {
     private func destinationView(_ destination: Destination) -> some View {
         switch destination {
         case .library: LibraryView()
+        case .day: DayTimelineView()
         case .record: RecordView()
         case .pendant: PendantView()
         case .tasks: TasksView()
@@ -77,6 +78,7 @@ struct AppShellView: View {
 
 enum Destination: String, CaseIterable, Identifiable {
     case library
+    case day
     case pendant
     case tasks
     case record
@@ -87,6 +89,7 @@ enum Destination: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .library: "rectangle.stack"
+        case .day: "chart.bar.xaxis"
         case .record: "record.circle"
         case .pendant: "wave.3.right.circle"
         case .tasks: "checklist"

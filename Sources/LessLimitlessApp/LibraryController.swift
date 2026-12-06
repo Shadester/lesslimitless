@@ -407,7 +407,7 @@ final class LibraryController: ObservableObject {
             errorMessage = "Transcription requires a single local audio file"
             return
         }
-        do { try await store.update(id: recording.id) { $0.processingState = .processing }; await reload() }
+        do { try await store.update(id: recording.id) { $0.processingState = .processing; $0.skipTranscription = false }; await reload() }
         catch { errorMessage = "Could not queue transcription"; return }
         let activity = begin(.transcribing, recording: recording.id)
         defer { end(activity) }
@@ -691,11 +691,11 @@ final class LibraryController: ObservableObject {
     func processPendingTranscriptions(job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue, !isCuttingConversations else { return }
         isProcessingQueue = true
-        transcriptionQueueTotal = recordings.count { $0.processingState == .captured && $0.mediaRelativePath != nil }
+        transcriptionQueueTotal = recordings.count { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription }
         transcriptionQueueCompleted = 0
         defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
 
-        while !isCuttingConversations, let next = recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil }) {
+        while !isCuttingConversations, let next = recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription }) {
             await transcribe(next, job: job, incremental: true)
             if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
                 await generateSummary(updated, backend: summaryBackend)
@@ -714,7 +714,7 @@ final class LibraryController: ObservableObject {
     func retranscribeAll(job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue else { return }
         isProcessingQueue = true
-        let targets = recordings.filter { $0.mediaRelativePath != nil }
+        let targets = recordings.filter { $0.mediaRelativePath != nil && !$0.skipTranscription }
         transcriptionQueueTotal = targets.count
         transcriptionQueueCompleted = 0
         defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
@@ -824,10 +824,39 @@ final class LibraryController: ObservableObject {
 struct ConversationCutRequest: Equatable {
     let time: TimeInterval
     let title: String?
+    /// The piece before this cut, or the one after it, is left out of transcription (when it has no transcript yet).
+    var skipBefore = false
+    var skipAfter = false
 }
 
 extension LibraryController {
     private var boundariesURL: URL { rootURL.appendingPathComponent("conversation-boundaries.json") }
+
+    /// Cuts the stretch between two times of day out of a recording as its own conversation. What lies before and
+    /// after it is left as separate recordings that are not transcribed (unless the recording already has a
+    /// transcript, which is then divided as usual). Needs no transcript.
+    func cutRange(
+        of recording: LibraryRecording, from start: Date, to end: Date, title: String?,
+        encounterGapMilliseconds: UInt64, job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?
+    ) async -> Bool {
+        errorMessage = nil
+        guard let url = await mediaURL(for: recording), let seconds = WAVInfo.seconds(of: url),
+              let from = recording.audioOffset(atWallClock: start, edge: .start, audioSeconds: seconds),
+              let to = recording.audioOffset(atWallClock: end, edge: .end, audioSeconds: seconds), to > from + 1 else {
+            errorMessage = "Select a stretch inside one recording"
+            return false
+        }
+        let clean = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (clean?.isEmpty ?? true) ? nil : clean
+        var requests: [ConversationCutRequest] = []
+        if from > 2 { requests.append(ConversationCutRequest(time: from, title: name, skipBefore: true)) }
+        if to < seconds - 2 { requests.append(ConversationCutRequest(time: to, title: nil, skipAfter: true)) }
+        guard !requests.isEmpty else { errorMessage = "That is the whole recording"; return false }
+        let done = await splitPendantRecording(recording, at: requests, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
+        // With no cut at the start, the conversation is the original recording: it takes the name itself.
+        if done, from <= 2, let name { _ = try? await store?.update(id: recording.id) { $0.title = name }; await reload() }
+        return done
+    }
 
     /// Why a recording cannot be cut or merged, or nil if it can.
     func conversationEditBlocker(for recording: LibraryRecording) -> String? {
@@ -901,6 +930,10 @@ extension LibraryController {
                         latest.language = recording.language
                         latest.processingState = .ready
                     }
+                    // A part the user cut away from a conversation is not transcribed unless they ask for it.
+                    let skipped = (index < plan.cuts.count && plan.cuts[index].request.skipBefore)
+                        || (index > 0 && plan.cuts[index - 1].request.skipAfter)
+                    if skipped && !hadTranscript { latest.skipTranscription = true }
                     // A summary of the whole recording says nothing true about a part of it.
                     latest.generatedArtifacts = []
                     if index > 0 {
