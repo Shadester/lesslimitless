@@ -14,9 +14,7 @@ struct LibraryDetailView: View {
     @State private var showingSuggestions = false
     @State private var showEnglish = false
     @State private var showHidden = false
-    /// Transcript lines ticked for hiding or deleting, the last one ticked (for Shift-click ranges), and a delete waiting for confirmation.
-    @State private var selectedLines: Set<UUID> = []
-    @State private var lastTickedLine: UUID?
+    /// Transcript lines waiting for the user to confirm deleting them.
     @State private var pendingDelete: Set<UUID> = []
     @State private var editingSummary = false
     @State private var summaryDraft = ""
@@ -161,7 +159,6 @@ struct LibraryDetailView: View {
             Button("Delete \(pendingDelete.count) Line(s)", role: .destructive) {
                 let ids = pendingDelete
                 pendingDelete = []
-                selectedLines.subtract(ids)
                 Task { await library.deleteSegments(ids, in: draft.id) }
             }
         }
@@ -394,19 +391,6 @@ struct LibraryDetailView: View {
                 Toggle("Show \(draft.hiddenSegmentIDs.count) hidden", isOn: $showHidden).toggleStyle(.button).controlSize(.small)
             }
         }
-        if !selectedLines.isEmpty {
-            HStack {
-                Text("\(selectedLines.count) lines selected").foregroundStyle(.secondary)
-                Button("Hide") {
-                    let ids = selectedLines
-                    selectedLines = []
-                    Task { await library.setHidden(ids, true, in: draft.id) }
-                }
-                Button("Delete…", role: .destructive) { pendingDelete = selectedLines }
-                Button("Clear") { selectedLines = [] }
-            }
-            .controlSize(.small)
-        }
         if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
             Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
         }
@@ -425,20 +409,6 @@ struct LibraryDetailView: View {
     private var displayedSegments: [TranscriptSegment] {
         (showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments)
             .filter { showHidden || !draft.hiddenSegmentIDs.contains($0.id) }
-    }
-
-    /// Ticks a line; with Shift held, ticks every shown line between it and the last one ticked.
-    private func tick(_ segment: TranscriptSegment) {
-        let shown = displayedSegments.map(\.id)
-        if NSEvent.modifierFlags.contains(.shift), let last = lastTickedLine,
-           let a = shown.firstIndex(of: last), let b = shown.firstIndex(of: segment.id) {
-            selectedLines.formUnion(shown[min(a, b)...max(a, b)])
-        } else if selectedLines.contains(segment.id) {
-            selectedLines.remove(segment.id)
-        } else {
-            selectedLines.insert(segment.id)
-        }
-        lastTickedLine = segment.id
     }
 
     /// Every line (shown or hidden) before or after `segment` in the transcript.
@@ -467,14 +437,8 @@ struct LibraryDetailView: View {
 
     private func segmentRow(_ segment: TranscriptSegment) -> some View {
         let isActive = playback.currentTime >= segment.startTime && playback.currentTime < segment.endTime
-        let ticked = selectedLines.contains(segment.id)
         let hidden = draft.hiddenSegmentIDs.contains(segment.id)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Button { tick(segment) } label: {
-                Image(systemName: ticked ? "checkmark.circle.fill" : "circle").foregroundStyle(ticked ? Color.accentColor : .secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("Select this line. Shift-click selects everything from the last selected line.")
             Text(segment.startTime.formattedDuration)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -502,7 +466,7 @@ struct LibraryDetailView: View {
         .opacity(hidden ? 0.45 : 1)
         .textSelection(.enabled)
         .padding(6)
-        .background(ticked ? Color.accentColor.opacity(0.25) : (isActive ? Color.accentColor.opacity(0.15) : .clear), in: RoundedRectangle(cornerRadius: 6))
+        .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .onTapGesture { playback.seek(to: segment.startTime) }
         .contextMenu {
