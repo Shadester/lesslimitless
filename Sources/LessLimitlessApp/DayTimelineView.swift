@@ -43,6 +43,10 @@ struct DayTimelineView: View {
     @State private var levels: [UUID: [UInt8]] = [:]
     @State private var audioSeconds: [UUID: TimeInterval] = [:]
     @State private var loadedPath: [UUID: String] = [:]
+    @StateObject private var playback = LibraryPlaybackController()
+    @State private var playingID: UUID?
+    @State private var clickedPlayhead: Date?
+    @State private var stopAt: TimeInterval?
 
     private var dayInterval: DateInterval {
         DateInterval(start: day, end: Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400))
@@ -66,6 +70,14 @@ struct DayTimelineView: View {
         return DateInterval(start: start.addingTimeInterval(-pad), end: end.addingTimeInterval(pad))
     }
 
+    /// Where the playhead is on the clock: the sound being played, else the last place clicked.
+    private var playhead: Date? {
+        if let playingID, let recording = library.recordings.first(where: { $0.id == playingID }) {
+            return recording.wallClock(atOffset: playback.currentTime)
+        }
+        return clickedPlayhead
+    }
+
     private var loadKey: String {
         blocks.map { "\($0.id)|\($0.recording.mediaRelativePath ?? "")" }.joined(separator: ",")
     }
@@ -84,12 +96,19 @@ struct DayTimelineView: View {
         }
         .task { pickInitialDay() }
         .task(id: loadKey) { await loadLevels() }
+        .onChange(of: playback.currentTime) { _, time in
+            if let stopAt, playback.isPlaying, time >= stopAt { playback.toggle() }
+        }
+        .onDisappear { stopPlayback() }
     }
 
     @ViewBuilder
     private var content: some View {
         if let range = laneRange {
-            DayLane(blocks: blocks, levels: levels, range: range, zoom: zoom.factor, selection: $selection, onOpen: { openedID = $0 })
+            DayLane(blocks: blocks, levels: levels, range: range, zoom: zoom.factor, playhead: playhead, selection: $selection,
+                    onOpen: { openedID = $0 }, onPlayhead: { place($0) })
+            Divider()
+            playerBar
             Divider()
             actionBar
         } else {
@@ -134,6 +153,78 @@ struct DayTimelineView: View {
             RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 10, height: 10)
             Text(text)
         }
+    }
+
+    // MARK: playback
+
+    private func block(at time: Date) -> DayBlock? {
+        blocks.first { $0.span.start <= time && time <= $0.span.end }
+    }
+
+    /// A click or the start of a drag puts the playhead there; if sound is playing it jumps along.
+    private func place(_ time: Date) {
+        clickedPlayhead = time
+        if playback.isPlaying { play(from: time) }
+    }
+
+    /// Plays the recording under `time` from there to the end of the selection (or of the recording).
+    private func play(from start: Date? = nil) {
+        guard let time = start ?? playhead ?? selection?.start, let block = block(at: time) else { return }
+        let recording = block.recording
+        Task {
+            guard let url = await library.mediaURL(for: recording) else { return }
+            if playingID != recording.id {
+                playback.load(url)
+                playingID = recording.id
+            }
+            let seconds = audioSeconds[recording.id]
+            guard let offset = recording.audioOffset(atWallClock: time, edge: .start, audioSeconds: seconds) else { return }
+            if let selection, selection.contains(time) || time == selection.end {
+                stopAt = recording.audioOffset(atWallClock: selection.end, edge: .end, audioSeconds: seconds)
+            } else {
+                stopAt = nil
+            }
+            playback.seek(to: offset)
+            if !playback.isPlaying { playback.toggle() }
+        }
+    }
+
+    private func stopPlayback() {
+        playback.stop()
+        playingID = nil
+        stopAt = nil
+    }
+
+    private func togglePlayback() {
+        if playback.isPlaying { playback.toggle() } else { play() }
+    }
+
+    private func setSelection(start: Date? = nil, end: Date? = nil) {
+        guard let time = start ?? end else { return }
+        let current = selection ?? DateInterval(start: time, end: time)
+        let newStart = start ?? current.start, newEnd = end ?? current.end
+        selection = DateInterval(start: Swift.min(newStart, newEnd), end: Swift.max(newStart, newEnd))
+    }
+
+    private var playerBar: some View {
+        HStack(spacing: 12) {
+            Button { togglePlayback() } label: { Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill") }
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(playhead == nil && selection == nil)
+                .help("Play from the playhead to the end of the selection")
+            Button { playback.skip(by: -15) } label: { Image(systemName: "gobackward.15") }.disabled(!playback.isReady)
+            Button { playback.skip(by: 15) } label: { Image(systemName: "goforward.15") }.disabled(!playback.isReady)
+            if let playhead {
+                Text(Self.time(playhead)).font(.callout.monospacedDigit())
+                Button("Start Here") { setSelection(start: playhead) }.help("Make the selection start at the playhead")
+                Button("End Here") { setSelection(end: playhead) }.help("Make the selection end at the playhead")
+            } else {
+                Text("Click the lane to place the playhead, then press Space to listen.").foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
 
     // MARK: actions
@@ -206,6 +297,8 @@ struct DayTimelineView: View {
     // MARK: data
 
     private func moveDay(by days: Int) {
+        stopPlayback()
+        clickedPlayhead = nil
         day = Calendar.current.date(byAdding: .day, value: days, to: day) ?? day
         selection = nil
     }
@@ -251,8 +344,10 @@ private struct DayLane: View {
     let levels: [UUID: [UInt8]]
     let range: DateInterval
     let zoom: Double
+    let playhead: Date?
     @Binding var selection: DateInterval?
     let onOpen: (UUID) -> Void
+    let onPlayhead: (Date) -> Void
     private let height: CGFloat = 170
 
     var body: some View {
@@ -274,6 +369,7 @@ private struct DayLane: View {
             drawTicks(&context, size)
             for block in blocks { drawBlock(&context, block, size) }
             drawSelection(&context, size)
+            drawPlayhead(&context, size)
         }
     }
 
@@ -292,6 +388,7 @@ private struct DayLane: View {
             let a = date(value.startLocation.x, width), b = date(value.location.x, width)
             selection = DateInterval(start: Swift.min(a, b), end: Swift.max(a, b))
         }
+        .onEnded { value in onPlayhead(Swift.min(date(value.startLocation.x, width), date(value.location.x, width))) }
     }
 
     /// A click selects the recording under it; a double click opens it.
@@ -301,6 +398,7 @@ private struct DayLane: View {
         }
         .exclusively(before: SpatialTapGesture(count: 1).onEnded { tap in
             selection = block(at: tap.location.x, width)?.span
+            onPlayhead(date(tap.location.x, width))
         })
     }
 
@@ -382,6 +480,16 @@ private struct DayLane: View {
         let frame = CGRect(x: left, y: 16, width: Swift.max(1, right - left), height: size.height - 16)
         context.fill(Path(frame), with: .color(.accentColor.opacity(0.18)))
         context.stroke(Path(frame), with: .color(.accentColor), lineWidth: 1.5)
+    }
+
+    private func drawPlayhead(_ context: inout GraphicsContext, _ size: CGSize) {
+        guard let playhead, range.contains(playhead) else { return }
+        let px = x(playhead, size.width)
+        var line = Path()
+        line.move(to: CGPoint(x: px, y: 14))
+        line.addLine(to: CGPoint(x: px, y: size.height))
+        context.stroke(line, with: .color(.red), lineWidth: 1.5)
+        context.fill(Path(ellipseIn: CGRect(x: px - 4, y: 12, width: 8, height: 8)), with: .color(.red))
     }
 
     // MARK: levels
