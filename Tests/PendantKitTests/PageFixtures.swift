@@ -43,4 +43,14 @@ enum PageFixtures {
         varint(3 << 3 | 2, &page); varint(UInt64(chunk.count), &page); page.append(chunk)
         return page
     }
+
+    /// A page with a timestamp and no audio at all: what the pendant writes now and then while idle.
+    static func silentPage(timestamp: UInt64) -> Data {
+        var page = Data()
+        var v = timestamp
+        page.append(1 << 3)
+        while v >= 0x80 { page.append(UInt8(v & 0x7F) | 0x80); v >>= 7 }
+        page.append(UInt8(v))
+        return page
+    }
 }

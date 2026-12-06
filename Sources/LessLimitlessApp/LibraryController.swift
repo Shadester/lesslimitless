@@ -20,6 +20,8 @@ final class LibraryController: ObservableObject {
     /// False until the first read of the library has finished.
     @Published private(set) var hasLoaded = false
     private var isSyncingPendant = false
+    /// How many pages the last sync deleted because they belonged to no recording.
+    @Published private(set) var removedUnusedPages = 0
     /// True while a split or merge runs; background syncs and the transcription queue wait for it.
     @Published private(set) var isCuttingConversations = false
     private var directoryWatcher: DispatchSourceFileSystemObject?
@@ -263,19 +265,28 @@ final class LibraryController: ObservableObject {
         isSyncingPendant = true
         defer { isSyncingPendant = false }
         errorMessage = nil // an old failure must not be reported as this sync's result
+        removedUnusedPages = 0
         let vaultRootURL = rootURL.appendingPathComponent("RawPageVault", isDirectory: true)
         let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
         let deletedKeys = deletedEncounters.keys
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
         let report: PendantLibrarySyncReport
         do {
-            report = try await Task.detached(priority: .utility) {
+            let result = try await Task.detached(priority: .utility) {
                 let pipeline = try PendantVaultSessionPipeline(
                     vaultRootURL: vaultRootURL,
                     assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
                 )
-                return try pipeline.exportToLibrary(wavRootURL: wavRootURL, skippingEncounterKeys: deletedKeys)
+                let report = try pipeline.exportToLibrary(wavRootURL: wavRootURL, skippingEncounterKeys: deletedKeys)
+                // Pages that belong to no recording (silent ones, and those of deleted recordings) are not kept.
+                let removed = (try? pipeline.removeUnownedPages(
+                    skippedArchiveIDs: Set(report.skippedEmptySessions.map(\.archiveID)), deletedKeys: deletedKeys,
+                    receivedBefore: Date().addingTimeInterval(-86_400)
+                )) ?? 0
+                return (report, removed)
             }.value
+            report = result.0
+            removedUnusedPages = result.1
         } catch {
             errorMessage = "Could not sync pendant pages to the library"
             return 0

@@ -45,7 +45,8 @@ final class PendantSyncCoordinator: ObservableObject {
         } else {
             let result = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
             let pages = includePageCounts && client.syncPagesReceived > 0 ? " Read \(client.syncPagesReceived) pages (\(client.syncPagesNew) new)." : ""
-            statusText = result + pages + note
+            let removed = library.removedUnusedPages > 0 ? " Removed \(library.removedUnusedPages) unused pages." : ""
+            statusText = result + pages + note + removed
         }
         phase = nil
         if automatic, imported > 0, !NSApplication.shared.isActive {

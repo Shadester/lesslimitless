@@ -275,6 +275,22 @@ public struct PendantVaultSessionPipeline {
         return report!
     }
 
+    /// Deletes pages that belong to no recording: encounters with no sound (`skippedArchiveIDs`, the pendant writes
+    /// one about every six minutes while idle) and encounters of recordings the user deleted (`deletedKeys`), when
+    /// every page of them was received before `cutoff`. Encounters that failed to export, and pages that failed, are
+    /// never touched. Returns the number of pages removed.
+    @discardableResult
+    public func removeUnownedPages(skippedArchiveIDs: Set<String>, deletedKeys: Set<String>, receivedBefore cutoff: Date) throws -> Int {
+        var identities: [PendantPageIdentity] = []
+        for session in metadataSessions().sessions {
+            let archiveID = try Self.archiveID(for: session, ledger: ledger)
+            let unowned = !deletedKeys.isDisjoint(with: Self.pageKeys(for: session)) || skippedArchiveIDs.contains(archiveID)
+            let settled = session.contributions.allSatisfy { ledger.record(for: $0.identity).map { $0.receivedAt < cutoff } ?? false }
+            if unowned, settled { identities += session.contributions.map(\.identity) }
+        }
+        return identities.isEmpty ? 0 : try ledger.remove(identities)
+    }
+
     /// The pages of an encounter worked out from facts, read for real: each raw file is read, checked against the
     /// ledger's hash and parsed, and its audio packets are taken. Fails with the page that cannot be used.
     private func fullSession(from session: PendantSessionManifest) throws -> PendantSessionManifest {
