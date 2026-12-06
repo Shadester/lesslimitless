@@ -12,6 +12,7 @@ final class LibraryController: ObservableObject {
     @Published private(set) var activeRecordingID: UUID?
     /// What the app is busy with right now.
     @Published private(set) var activities: [Activity] = []
+    private var isBackfillingClock = false
     /// The recording being transcribed, if any.
     var transcribingID: UUID? { activities.first { $0.kind == .transcribing }?.recordingID }
     @Published private(set) var transcriptionQueueTotal: Int?
@@ -291,14 +292,16 @@ final class LibraryController: ObservableObject {
             // The same encounter, imported by an earlier sync, that has since grown: its
             // audio archive has a new ID, but it is still one recording. Update it in place
             // (keeping notes, tags, title and tasks) and re-transcribe the longer audio.
+            let anchors = Self.clockAnchors(from: session.pageOffsets)
             if let existing = known.recordingForPendantEncounter(keys: session.pageKeys, startedAt: plausibleStart) {
                 // Audio deleted on purpose: the recording is just its text now. Leave it alone.
                 if existing.mediaRelativePath == nil { continue }
                 let grew = existing.mediaRelativePath != relative
-                guard grew || existing.pendantEncounterKey == nil else { continue }
+                guard grew || existing.pendantEncounterKey == nil || (existing.clockAnchors.isEmpty && !anchors.isEmpty) else { continue }
                 do {
                     let updated = try await store.update(id: existing.id) { latest in
                         latest.pendantEncounterKey = session.encounterKey
+                        latest.clockAnchors = anchors // the pages and their times, now that the audio may have grown
                         if grew {
                             latest.mediaRelativePath = relative
                             latest.endedAt = ended ?? existing.endedAt
@@ -324,6 +327,7 @@ final class LibraryController: ObservableObject {
                 startedAt: plausibleStart ?? Date(),
                 endedAt: ended,
                 processingState: .captured,
+                clockAnchors: anchors,
                 pendantEncounterKey: session.encounterKey
             )
             do {
@@ -370,11 +374,17 @@ final class LibraryController: ObservableObject {
         do {
             let asset = try await CaptureFinalizer.finalize(directory: standardized)
             let relative = String(asset.standardizedFileURL.path.dropFirst(rootPath.count))
+            // The capture started when its first segment did, not now; times of day in the transcript count from there.
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let manifest = (try? Data(contentsOf: standardized.appendingPathComponent("manifest.json")))
+                .flatMap { try? decoder.decode(MacAudioCaptureManifest.self, from: $0) }
+            let started = manifest?.segments.filter { $0.track == "screen" }.map(\.startedAt).min() ?? manifest?.createdAt ?? Date()
             let recording = LibraryRecording(
                 title: captureTitle(for: request),
                 source: source,
                 mediaRelativePath: relative,
-                startedAt: Date(),
+                startedAt: started,
                 endedAt: Date(),
                 processingState: .captured,
                 tags: ["Mac Capture"]
@@ -500,7 +510,7 @@ final class LibraryController: ObservableObject {
         errorMessage = nil
         let activity = begin(.cleaning, recording: recording.id)
         defer { end(activity) }
-        let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames)
+        let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames) { recording.clockText(atOffset: $0, seconds: false) }
         do {
             let result = try await TranscriptCleaner(backend: backend).clean(
                 transcript: transcript, language: recording.language, notes: recording.notes
@@ -599,7 +609,7 @@ final class LibraryController: ObservableObject {
 
     func generateSummary(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         guard let store else { return }
-        let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames)
+        let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames) { recording.clockText(atOffset: $0, seconds: false) }
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             errorMessage = "Transcribe this recording before generating a summary"
             return
@@ -734,7 +744,44 @@ final class LibraryController: ObservableObject {
 
     /// Pendant clocks read ~0 for pages recorded before the device was ever paired/synced.
     /// Treat anything before 2020 as an unset clock rather than showing a decades-old date.
-    private static func plausibleDate(fromMilliseconds ms: UInt64) -> Date? {
+    /// Pendant recordings imported before page times were kept get them now, from the pages still in the vault.
+    /// Recordings whose pages are gone keep using `startedAt + offset`.
+    func backfillClockAnchors(encounterGapMilliseconds: UInt64) async {
+        guard let store, !isBackfillingClock else { return }
+        let wanted = recordings.filter { $0.pendantEncounterKey != nil && $0.clockAnchors.isEmpty && $0.mediaRelativePath != nil }
+        guard !wanted.isEmpty else { return }
+        isBackfillingClock = true
+        defer { isBackfillingClock = false }
+        let vaultRootURL = vaultRootURL
+        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        let keys = wanted.map { ($0.id, $0.pendantEncounterKey!) }
+        let found = await Task.detached(priority: .utility) { () -> [UUID: [ClockAnchor]] in
+            guard let pipeline = try? PendantVaultSessionPipeline(
+                vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
+            ) else { return [:] }
+            let encounters = pipeline.allEncounterPageOffsets()
+            var result: [UUID: [ClockAnchor]] = [:]
+            for (id, key) in keys {
+                guard let encounter = encounters.first(where: { $0.pageKeys.contains(key) }) else { continue }
+                let anchors = Self.clockAnchors(from: encounter.offsets)
+                if !anchors.isEmpty { result[id] = anchors }
+            }
+            return result
+        }.value
+        for (id, anchors) in found {
+            _ = try? await store.update(id: id) { if $0.clockAnchors.isEmpty { $0.clockAnchors = anchors } }
+        }
+        if !found.isEmpty { await reload() }
+    }
+
+    /// One anchor per page that has a believable timestamp.
+    nonisolated static func clockAnchors(from offsets: [PendantPageAudioOffset]) -> [ClockAnchor] {
+        offsets.compactMap { page in
+            page.timestampMilliseconds.flatMap(plausibleDate(fromMilliseconds:)).map { ClockAnchor(audioOffset: page.startSeconds, wallTime: $0) }
+        }
+    }
+
+    nonisolated private static func plausibleDate(fromMilliseconds ms: UInt64) -> Date? {
         let date = Date(timeIntervalSince1970: Double(ms) / 1_000)
         return date > Date(timeIntervalSince1970: 1_577_836_800) ? date : nil
     }

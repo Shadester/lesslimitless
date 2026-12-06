@@ -24,7 +24,7 @@ public extension LibraryRecording {
         if !visibleSegments.isEmpty {
             lines += ["## Transcript", ""]
             lines += visibleSegments.map { segment in
-                "**\(Self.clock(segment.startTime))** " + (segment.speaker.map { "\(speakerName($0)): " } ?? "") + segment.text
+                "**\(clockText(atOffset: segment.startTime))** " + (segment.speaker.map { "\(speakerName($0)): " } ?? "") + segment.text
             }
             lines.append("")
         }

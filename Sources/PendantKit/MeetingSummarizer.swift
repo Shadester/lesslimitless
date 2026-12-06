@@ -15,7 +15,7 @@ public struct MeetingSummarizer {
     static let maximumSinglePassCharacters = 40_000
 
     private static let basePrompt = """
-    You summarize meeting and conversation transcripts. Each transcript line looks like "[mm:ss] Speaker 1: text" (the speaker part may be missing). Reply with only a JSON object, no prose, no markdown fence, matching exactly this shape:
+    You summarize meeting and conversation transcripts. Each transcript line looks like "[14:32] Speaker 1: text", where [14:32] is the 24-hour time of day the line starts (the speaker part may be missing). Reply with only a JSON object, no prose, no markdown fence, matching exactly this shape:
     {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null, "due": string or null}], "openQuestions": [string], "speakers": {"Speaker 1": string}}
     "title" is a short descriptive title for the recording. "summary" is a few sentences.
     "decisions" are things the speakers explicitly agreed or settled, not things only proposed or discussed. Say who decided when it is clear. "actionItems" are things someone committed to do or was asked to do; "text" says what, "owner" is who is responsible or null if unclear, "due" is a date as YYYY-MM-DD when one was stated or can be worked out from the recording date, else null. "openQuestions" are questions or issues raised and left unresolved.
@@ -53,10 +53,13 @@ public struct MeetingSummarizer {
 
     /// One line per segment, "[mm:ss] Speaker 1: text", so the model can place decisions and owners.
     /// `names` swaps a label for the name the user (or an earlier summary) gave it.
-    public static func transcriptText(_ segments: [TranscriptSegment], names: [String: String] = [:]) -> String {
+    /// `clock` gives each line's time stamp text (the time of day, "14:32"); by default the minutes and seconds into the audio.
+    public static func transcriptText(
+        _ segments: [TranscriptSegment], names: [String: String] = [:], clock: ((TimeInterval) -> String)? = nil
+    ) -> String {
         segments.map { segment in
             let seconds = Int(segment.startTime)
-            let stamp = String(format: "[%02d:%02d]", seconds / 60, seconds % 60)
+            let stamp = "[" + (clock?(segment.startTime) ?? String(format: "%02d:%02d", seconds / 60, seconds % 60)) + "]"
             return segment.speaker.map { "\(stamp) \(names[$0] ?? $0): \(segment.text)" } ?? "\(stamp) \(segment.text)"
         }.joined(separator: "\n")
     }

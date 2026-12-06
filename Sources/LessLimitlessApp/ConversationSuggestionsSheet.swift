@@ -49,7 +49,7 @@ struct ConversationSuggestionsSheet: View {
                         HStack(alignment: .top, spacing: 10) {
                             Toggle("", isOn: $row.isOn).labelsHidden()
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(row.suggestion.time.formattedDuration).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                Text(recording.clockText(atOffset: row.suggestion.time)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 TextField("Title", text: $row.title)
                                 Text("…\(row.suggestion.lineBefore)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 Text("→ \(row.suggestion.lineAfter)").font(.caption).lineLimit(2)

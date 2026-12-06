@@ -613,10 +613,11 @@ struct LibraryDetailView: View {
         let hidden = draft.hiddenSegmentIDs.contains(segment.id)
         let selected = selectedLines.contains(segment.id)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(segment.startTime.formattedDuration)
+            Text(draft.clockText(atOffset: segment.startTime))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
+                .help("\(segment.startTime.formattedDuration) into the audio")
             Text("\(Text(segment.speaker.map { draft.speakerName($0) + ": " } ?? "").bold())\(segment.text)")
             Spacer(minLength: 0)
             Menu {

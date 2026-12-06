@@ -377,6 +377,27 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(recording.transcript().count, 3)
     }
 
+    func testTimeOfDayFollowsThePagesAcrossGapsAndIsAlways24Hour() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Stockholm")!
+        let day = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 9, minute: 0))!
+        var recording = LibraryRecording(title: "Dag", source: .systemAudio, startedAt: day)
+        // Without anchors: start plus offset.
+        XCTAssertEqual(recording.clockText(atOffset: 90, calendar: calendar), "09:01:30")
+        // Two pages: the second starts 600 s into the audio but at 14:00, five hours after the first (the audio has no silence in it).
+        let second = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 14, minute: 0, second: 0))!
+        recording.clockAnchors = [ClockAnchor(audioOffset: 0, wallTime: day), ClockAnchor(audioOffset: 600, wallTime: second)]
+        XCTAssertEqual(recording.clockText(atOffset: 599, calendar: calendar), "09:09:59")
+        XCTAssertEqual(recording.clockText(atOffset: 600, calendar: calendar), "14:00:00")
+        XCTAssertEqual(recording.clockText(atOffset: 3_725, seconds: false, calendar: calendar), "14:52")
+        let afternoon = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 15, minute: 5, second: 7))!
+        recording.clockAnchors = [ClockAnchor(audioOffset: 0, wallTime: afternoon)]
+        XCTAssertEqual(recording.clockText(atOffset: 0, calendar: calendar), "15:05:07", "24-hour, not 3:05 PM")
+        // An old library file has no anchors at all.
+        let old = try JSONDecoder().decode(LibraryRecording.self, from: JSONEncoder().encode(recording))
+        XCTAssertEqual(old.clockAnchors, recording.clockAnchors)
+    }
+
     func testMarkdownIncludesSummaryTasksAndTimestamps() {
         let id = UUID()
         let recording = LibraryRecording(
@@ -390,7 +411,7 @@ final class DomainTests: XCTestCase {
         XCTAssertTrue(text.contains("## Summary\n\nLaunch moved."))
         XCTAssertTrue(text.contains("- [ ] Send budget (Marta)"))
         XCTAssertTrue(text.contains("- [x] Done thing"))
-        XCTAssertTrue(text.contains("**1:05** Send it."))
+        XCTAssertTrue(text.contains("**\(recording.clockText(atOffset: 65))** Send it."), "the time of day, not the offset")
         XCTAssertFalse(text.contains("## Notes"))
     }
 

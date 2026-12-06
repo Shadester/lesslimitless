@@ -46,10 +46,13 @@ public struct PendantSkippedEmptySession: Equatable, Sendable {
 public struct PendantPageAudioOffset: Equatable, Sendable {
     public let pageKey: String
     public let startSeconds: Double
+    /// When the pendant stamped the page (epoch milliseconds), if it did.
+    public let timestampMilliseconds: UInt64?
 
-    public init(pageKey: String, startSeconds: Double) {
+    public init(pageKey: String, startSeconds: Double, timestampMilliseconds: UInt64? = nil) {
         self.pageKey = pageKey
         self.startSeconds = startSeconds
+        self.timestampMilliseconds = timestampMilliseconds
     }
 }
 
@@ -76,6 +79,8 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
     public let export: DecodedSessionExport
     public let earliestTimestampMilliseconds: UInt64?
     public let latestTimestampMilliseconds: UInt64?
+    /// Where each page starts in the audio and when it was recorded: what turns an audio offset into a time of day.
+    public let pageOffsets: [PendantPageAudioOffset]
 
     public init(
         manifestIndex: Int,
@@ -84,7 +89,8 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         pageKeys: Set<String>,
         export: DecodedSessionExport,
         earliestTimestampMilliseconds: UInt64?,
-        latestTimestampMilliseconds: UInt64?
+        latestTimestampMilliseconds: UInt64?,
+        pageOffsets: [PendantPageAudioOffset] = []
     ) {
         self.manifestIndex = manifestIndex
         self.archiveID = archiveID
@@ -93,6 +99,7 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         self.export = export
         self.earliestTimestampMilliseconds = earliestTimestampMilliseconds
         self.latestTimestampMilliseconds = latestTimestampMilliseconds
+        self.pageOffsets = pageOffsets
     }
 }
 
@@ -219,7 +226,8 @@ public struct PendantVaultSessionPipeline {
                     pageKeys: Self.pageKeys(for: session),
                     export: export,
                     earliestTimestampMilliseconds: timestamps.min(),
-                    latestTimestampMilliseconds: timestamps.max()
+                    latestTimestampMilliseconds: timestamps.max(),
+                    pageOffsets: Self.audioOffsets(of: session)
                 ))
             } catch DecodedSessionExporterError.noPackets {
                 skipped.append(PendantSkippedEmptySession(manifestIndex: session.index, archiveID: archiveID))
@@ -351,12 +359,25 @@ public struct PendantVaultSessionPipeline {
     /// Pages with no audio are left out.
     public func pageAudioOffsets(forEncounterKey key: String) -> [PendantPageAudioOffset] {
         guard let session = loadAndAssemble().assembly.sessions.first(where: { Self.pageKeys(for: $0).contains(key) }) else { return [] }
+        return Self.audioOffsets(of: session)
+    }
+
+    /// Every encounter in the vault with its page keys and its pages' audio offsets, from one load of the vault.
+    public func allEncounterPageOffsets() -> [(pageKeys: Set<String>, offsets: [PendantPageAudioOffset])] {
+        loadAndAssemble().assembly.sessions.map { (Self.pageKeys(for: $0), Self.audioOffsets(of: $0)) }
+    }
+
+    static func audioOffsets(of session: PendantSessionManifest) -> [PendantPageAudioOffset] {
         var samples = 0
         var offsets: [PendantPageAudioOffset] = []
         for contribution in session.contributions {
             let counts = contribution.encodedOpusBytes.compactMap(OpusDecoder.sampleCount(of:))
             guard !counts.isEmpty else { continue }
-            offsets.append(PendantPageAudioOffset(pageKey: Self.pageKey(for: contribution.identity), startSeconds: Double(samples) / Double(OpusDecoder.sampleRate)))
+            offsets.append(PendantPageAudioOffset(
+                pageKey: Self.pageKey(for: contribution.identity),
+                startSeconds: Double(samples) / Double(OpusDecoder.sampleRate),
+                timestampMilliseconds: contribution.timestamp
+            ))
             samples += counts.reduce(0, +)
         }
         return offsets

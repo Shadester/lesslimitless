@@ -120,6 +120,8 @@ struct Summary: Encodable {
 }
 
 struct Segment: Encodable {
+    /// The time of day the line starts, 24-hour ("14:32:05"). `start` and `end` are offsets into the audio.
+    let time: String
     let start: String
     let end: String
     let text: String
@@ -127,6 +129,7 @@ struct Segment: Encodable {
 
     /// The speaker is the name the user gave the label ("Anna"), or the label itself ("Speaker 1").
     init(_ segment: TranscriptSegment, in recording: LibraryRecording) {
+        time = recording.clockText(atOffset: segment.startTime)
         start = clock(segment.startTime)
         end = clock(segment.endTime)
         text = segment.text

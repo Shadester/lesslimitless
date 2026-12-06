@@ -10,6 +10,19 @@ public enum LibraryProcessingState: String, Codable, CaseIterable, Hashable, Sen
     case failed
 }
 
+/// One point where a recording's audio meets the clock: at `audioOffset` seconds into the audio it was `wallTime`.
+/// A pendant recording joins its bursts end to end with no silence, so the clock runs ahead of the audio by the
+/// gaps between bursts; one anchor per page keeps a time of day right across a whole day.
+public struct ClockAnchor: Codable, Hashable, Sendable {
+    public let audioOffset: TimeInterval
+    public let wallTime: Date
+
+    public init(audioOffset: TimeInterval, wallTime: Date) {
+        self.audioOffset = audioOffset
+        self.wallTime = wallTime
+    }
+}
+
 public struct LibraryGeneratedArtifact: Identifiable, Codable, Hashable, Sendable {
     /// The kind a summary gets once the user has changed its text.
     public static let editedSummaryKind = "summary · edited by you"
@@ -52,6 +65,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var openQuestions: [String]
     /// Transcript lines the user hid (background music, noise): kept in the transcript, left out of the summary, export and preview.
     public var hiddenSegmentIDs: Set<UUID>
+    /// Maps audio offsets to the time of day, in order of offset. Empty when unknown: `startedAt + offset` is used then.
+    public var clockAnchors: [ClockAnchor]
     /// Real names for diarized labels, e.g. ["Speaker 1": "Anna"], as far as the summary could tell.
     public var speakerNames: [String: String]
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
@@ -84,6 +99,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         openQuestions: [String] = [],
         speakerNames: [String: String] = [:],
         hiddenSegmentIDs: Set<UUID> = [],
+        clockAnchors: [ClockAnchor] = [],
         language: String? = nil,
         pendantEncounterKey: String? = nil
     ) {
@@ -106,13 +122,14 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.openQuestions = openQuestions
         self.speakerNames = speakerNames
         self.hiddenSegmentIDs = hiddenSegmentIDs
+        self.clockAnchors = clockAnchors
         self.language = language
         self.pendantEncounterKey = pendantEncounterKey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, clockAnchors, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -141,6 +158,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             openQuestions: try values.decodeIfPresent([String].self, forKey: .openQuestions) ?? [],
             speakerNames: try values.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:],
             hiddenSegmentIDs: try values.decodeIfPresent(Set<UUID>.self, forKey: .hiddenSegmentIDs) ?? [],
+            clockAnchors: try values.decodeIfPresent([ClockAnchor].self, forKey: .clockAnchors) ?? [],
             language: try values.decodeIfPresent(String.self, forKey: .language),
             pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey)
         )
@@ -153,6 +171,21 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var duration: TimeInterval? {
         guard let endedAt else { return nil }
         return max(0, endedAt.timeIntervalSince(startedAt))
+    }
+
+    /// The time of day at `offset` seconds into the audio.
+    public func wallClock(atOffset offset: TimeInterval) -> Date {
+        guard let anchor = clockAnchors.last(where: { $0.audioOffset <= offset }) ?? clockAnchors.first else {
+            return startedAt.addingTimeInterval(offset)
+        }
+        return anchor.wallTime.addingTimeInterval(offset - anchor.audioOffset)
+    }
+
+    /// "14:32:05", or "14:32" without seconds: 24-hour whatever the system's setting, in the user's time zone.
+    public func clockText(atOffset offset: TimeInterval, seconds: Bool = true, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.hour, .minute, .second], from: wallClock(atOffset: offset))
+        let (h, m, s) = (parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        return seconds ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", h, m)
     }
 
     /// The transcript without the lines the user hid.

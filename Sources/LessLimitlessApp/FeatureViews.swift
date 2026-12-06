@@ -78,6 +78,7 @@ struct LibraryView: View {
             .onChange(of: hideEmpty) { _, _ in selectedIDs.removeAll() }
             .task {
                 await library.reload()
+                await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
                 await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
             }
             .onChange(of: settings.whisperModelPath) { _, _ in retryAfterSetupChange() }
