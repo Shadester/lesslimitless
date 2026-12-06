@@ -103,24 +103,38 @@ struct LibraryDetailView: View {
             .onChange(of: draft.latestCleanText?.id) { old, new in if old == nil, new != nil { tab = .cleanText } }
     }
 
+    private var tabPicker: some View {
+        Picker("Section", selection: $tab) {
+            ForEach(DetailTab.allCases) { (item: DetailTab) in
+                Text(item.label).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch tab {
+        case .overview:
+            overviewTab
+        case .transcript:
+            if !speakerLabels.isEmpty { speakersCard }
+            transcriptBody
+        case .cleanText:
+            cleanTextTab
+        case .notes:
+            notesCard
+        }
+    }
+
     private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 if let activity { activityBanner(activity) }
-                Picker("Section", selection: $tab) {
-                    ForEach(DetailTab.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                switch tab {
-                case .overview: overviewTab
-                case .transcript:
-                    if !speakerLabels.isEmpty { speakersCard }
-                    transcriptBody
-                case .cleanText: cleanTextTab
-                case .notes: notesCard
-                }
+                tabPicker
+                tabContent
             }
             .padding()
         }
