@@ -22,6 +22,7 @@ struct LibraryDetailView: View {
     @State private var summaryDraft = ""
     @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
+    @State private var tab: DetailTab
     @State private var confirmingClean = false
     @State private var editingCleanText = false
     @State private var cleanTextDraft = ""
@@ -44,7 +45,50 @@ struct LibraryDetailView: View {
 
     init(recording: LibraryRecording) {
         _draft = State(initialValue: recording)
+        _tab = State(initialValue: recording.latestSummary == nil ? .transcript : .overview)
         _baseline = State(initialValue: RecordingEdits(recording))
+    }
+
+    private enum DetailTab: String, CaseIterable, Identifiable {
+        case overview, transcript, cleanText, notes
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .overview: "Overview"
+            case .transcript: "Transcript"
+            case .cleanText: "Clean text"
+            case .notes: "Notes"
+            }
+        }
+    }
+
+    /// The summary and what came out of it: decisions, action items, open questions.
+    @ViewBuilder
+    private var overviewTab: some View {
+        if let summary = draft.latestSummary { summaryCard(summary) }
+        if !draft.decisions.isEmpty { listCard("Decisions", draft.decisions) }
+        if !draft.actionItems.isEmpty { actionItemsCard }
+        if !draft.openQuestions.isEmpty { listCard("Open questions", draft.openQuestions) }
+        if draft.latestSummary == nil {
+            Text(draft.transcriptSegments.isEmpty
+                 ? "Nothing to summarize until the recording is transcribed."
+                 : "No summary yet. Use Summarize in the toolbar.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var cleanTextTab: some View {
+        if let clean = draft.latestCleanText {
+            cleanTextCard(clean)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("The transcript written out as clean, readable text. It is sent to your summary provider, and the original stays as it is.")
+                    .foregroundStyle(.secondary)
+                Button("Write Cleanly…") { confirmingClean = true }
+                    .disabled(draft.visibleSegments.isEmpty || settings.summaryBackend == nil || isWorking)
+            }
+        }
     }
 
     private var editable: RecordingEdits { RecordingEdits(draft) }
@@ -53,18 +97,29 @@ struct LibraryDetailView: View {
     private var needsSummary: Bool { !draft.transcriptSegments.isEmpty && draft.latestSummary == nil }
 
     var body: some View {
+        page
+            // Once the clean text arrives, show it.
+            .onChange(of: draft.latestCleanText?.id) { old, new in if old == nil, new != nil { tab = .cleanText } }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 if let activity { activityBanner(activity) }
-                if !speakerLabels.isEmpty { speakersCard }
-                if let summary = draft.latestSummary { summaryCard(summary) }
-                if let clean = draft.latestCleanText { cleanTextCard(clean) }
-                notesCard
-                if !draft.decisions.isEmpty { listCard("Decisions", draft.decisions) }
-                if !draft.actionItems.isEmpty { actionItemsCard }
-                if !draft.openQuestions.isEmpty { listCard("Open questions", draft.openQuestions) }
-                transcriptBody
+                Picker("Section", selection: $tab) {
+                    ForEach(DetailTab.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                switch tab {
+                case .overview: overviewTab
+                case .transcript:
+                    if !speakerLabels.isEmpty { speakersCard }
+                    transcriptBody
+                case .cleanText: cleanTextTab
+                case .notes: notesCard
+                }
             }
             .padding()
         }
