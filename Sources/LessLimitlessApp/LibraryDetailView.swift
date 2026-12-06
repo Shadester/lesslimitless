@@ -98,7 +98,7 @@ struct LibraryDetailView: View {
     private var needsSummary: Bool { !draft.transcriptSegments.isEmpty && draft.latestSummary == nil }
 
     var body: some View {
-        page
+        withLifecycle(withSheetAndDeletes(withConfirmations(page)))
             // Once the clean text arrives, show it.
             .onChange(of: draft.latestCleanText?.id) { old, new in if old == nil, new != nil { tab = .cleanText } }
     }
@@ -206,6 +206,11 @@ struct LibraryDetailView: View {
             }
         }
         .focusedSceneValue(\.recordingActions, menuActions)
+    }
+
+    // The modifiers are applied in separate groups: one long chain takes the compiler too long to type-check on a slow machine.
+    private func withConfirmations<V: View>(_ view: V) -> some View {
+        view
         .confirmationDialog(
             "Replace your edited summary with a new one? Your wording is lost. Put corrections in Notes first and they are used.",
             isPresented: $confirmingResummarize,
@@ -236,6 +241,10 @@ struct LibraryDetailView: View {
                 }
             }
         }
+    }
+
+    private func withSheetAndDeletes<V: View>(_ view: V) -> some View {
+        view
         .sheet(isPresented: $showingSuggestions) {
             if let backend = settings.summaryBackend {
                 ConversationSuggestionsSheet(recording: draft, backend: backend) { runCuts($0) }
@@ -276,6 +285,10 @@ struct LibraryDetailView: View {
                 }
             }
         }
+    }
+
+    private func withLifecycle<V: View>(_ view: V) -> some View {
+        view
         .task(id: draft.mediaRelativePath) {
             // Also runs again when a cut or merge gives this recording new audio.
             playback.stop()
