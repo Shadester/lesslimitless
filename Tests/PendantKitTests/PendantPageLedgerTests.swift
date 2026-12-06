@@ -3,6 +3,93 @@ import XCTest
 @testable import PendantKit
 
 final class PendantPageLedgerTests: XCTestCase {
+    // MARK: journal and recovery
+
+    private func tempVault() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("ledger-journal-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    private func pageIdentity(_ n: Int) -> PendantPageIdentity {
+        PendantPageIdentity(deviceID: "dev", sessionID: "7", runID: "1", sequence: n, pageIndex: n)
+    }
+
+    private func journalLineCount(_ root: URL) -> Int {
+        ((try? String(contentsOf: root.appendingPathComponent("pendant-page-ledger.journal"), encoding: .utf8)) ?? "")
+            .split(separator: "\n").count
+    }
+
+    func testStoringPagesWritesAJournalLineEachAndReopeningReplaysThem() throws {
+        let root = tempVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        for n in 1...3 { try ledger.ingest(Data("page \(n)".utf8), for: pageIdentity(n)) }
+        try ledger.markFailed(pageIdentity(2), reason: "test")
+        try ledger.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("pendant-page-ledger.json").path), "no snapshot rewrite per page")
+        XCTAssertEqual(journalLineCount(root), 4)
+
+        let reopened = try PendantPageLedger(rootURL: root)
+        XCTAssertEqual(reopened.recordCount, 3)
+        XCTAssertEqual(reopened.record(for: pageIdentity(2))?.state, .failed, "a later line replaces an earlier one")
+    }
+
+    func testAJournalLineCutShortByACrashIsIgnored() throws {
+        let root = tempVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        try ledger.ingest(Data("one".utf8), for: pageIdentity(1))
+        let handle = try FileHandle(forWritingTo: root.appendingPathComponent("pendant-page-ledger.journal"))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(#"{"identity":{"deviceID":"dev","sess"#.utf8))
+        try handle.close()
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 1)
+    }
+
+    func testALongJournalIsFoldedIntoTheSnapshotAndRemovalRewritesIt() throws {
+        let root = tempVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 3)
+        for n in 1...7 { try ledger.ingest(Data("page \(n)".utf8), for: pageIdentity(n)) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("pendant-page-ledger.json").path))
+        XCTAssertLessThan(journalLineCount(root), 3)
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 7)
+
+        try ledger.remove([pageIdentity(1), pageIdentity(2)])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("pendant-page-ledger.journal").path))
+        let reopened = try PendantPageLedger(rootURL: root)
+        XCTAssertEqual(reopened.records.map(\.identity.sequence).sorted(), [3, 4, 5, 6, 7])
+    }
+
+    func testAJournalLineForAPageWhoseFileIsGoneIsSkipped() throws {
+        let root = tempVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        try ledger.ingest(Data("one".utf8), for: pageIdentity(1))
+        try ledger.ingest(Data("two".utf8), for: pageIdentity(2))
+        try FileManager.default.removeItem(at: try ledger.rawPageURL(for: pageIdentity(1)))
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).records.map(\.identity), [pageIdentity(2)])
+    }
+
+    func testARawPageWithNoRecordGetsOneWhenTheLedgerOpens() throws {
+        let root = tempVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        try ledger.ingest(Data("one".utf8), for: pageIdentity(1))
+        // The app stopped after writing this file and before noting it.
+        let lost = pageIdentity(5)
+        let url = try ledger.rawPageURL(for: lost)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("lost page".utf8).write(to: url)
+
+        let reopened = try PendantPageLedger(rootURL: root)
+        XCTAssertEqual(reopened.recordCount, 2)
+        let record = try XCTUnwrap(reopened.record(for: lost))
+        XCTAssertEqual(record.rawPageHash, PendantPageLedger.sha256Hex(Data("lost page".utf8)))
+        XCTAssertEqual(record.state, .received)
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 2, "recovered once, not again")
+        XCTAssertEqual(journalLineCount(root), 2)
+    }
+
     func testOneLedgerPerFolderSoADeletionCannotUndoAStoredPageOrBringBackADeletedOne() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("shared-ledger-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

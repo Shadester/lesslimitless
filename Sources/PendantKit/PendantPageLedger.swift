@@ -65,7 +65,13 @@ public enum PendantPageLedgerError: Error, Equatable, Sendable {
 
 /// A dependency-free, append-only vault for raw pendant pages. It has no ACK API, and the only way
 /// to delete is `remove`, which exists for the user's explicit "delete audio" / "delete recording".
-public final class PendantPageLedger {
+///
+/// The list of pages is a snapshot (`pendant-page-ledger.json`) plus a journal of what happened since
+/// (`pendant-page-ledger.journal`, one record per line), so storing a page costs one line, not a rewrite of the
+/// whole list. The journal is folded into the snapshot when it grows long or a page is removed. `flush()` makes the
+/// journal durable: call it before the pendant is told to free pages. Raw page files that no record names (a crash
+/// between writing a file and its record) are given a record again when the ledger opens.
+public final class PendantPageLedger: @unchecked Sendable {
     private struct Document: Codable {
         let version: Int
         var records: [PendantPageRecord]
@@ -74,36 +80,56 @@ public final class PendantPageLedger {
     private let rootURL: URL
     private let rawPagesURL: URL
     private let ledgerURL: URL
+    private let journalURL: URL
+    private let journalCompactionThreshold: Int
     private let lock = NSLock()
     private var recordsByIdentity: [PendantPageIdentity: PendantPageRecord]
+    private var journalLines = 0
 
-    public init(rootURL: URL) throws {
+    public convenience init(rootURL: URL) throws {
+        try self.init(rootURL: rootURL, journalCompactionThreshold: 5_000)
+    }
+
+    init(rootURL: URL, journalCompactionThreshold: Int) throws {
         self.rootURL = rootURL.standardizedFileURL
         self.rawPagesURL = self.rootURL.appendingPathComponent("raw-pages", isDirectory: true)
         self.ledgerURL = self.rootURL.appendingPathComponent("pendant-page-ledger.json")
+        self.journalURL = self.rootURL.appendingPathComponent("pendant-page-ledger.journal")
+        self.journalCompactionThreshold = journalCompactionThreshold
         try FileManager.default.createDirectory(at: self.rawPagesURL, withIntermediateDirectories: true)
 
-        guard FileManager.default.fileExists(atPath: ledgerURL.path) else {
-            self.recordsByIdentity = [:]
-            return
-        }
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let document = try decoder.decode(Document.self, from: Data(contentsOf: ledgerURL))
-            guard document.version == 1 else { throw PendantPageLedgerError.invalidLedger }
-            var loaded: [PendantPageIdentity: PendantPageRecord] = [:]
-            for record in document.records {
-                try Self.validate(record.identity)
-                guard loaded[record.identity] == nil else { throw PendantPageLedgerError.invalidLedger }
-                loaded[record.identity] = record
+        var loaded: [PendantPageIdentity: PendantPageRecord] = [:]
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if FileManager.default.fileExists(atPath: ledgerURL.path) {
+            do {
+                let document = try decoder.decode(Document.self, from: Data(contentsOf: ledgerURL))
+                guard document.version == 1 else { throw PendantPageLedgerError.invalidLedger }
+                for record in document.records {
+                    try Self.validate(record.identity)
+                    guard loaded[record.identity] == nil else { throw PendantPageLedgerError.invalidLedger }
+                    loaded[record.identity] = record
+                }
+            } catch let error as PendantPageLedgerError {
+                throw error
+            } catch {
+                throw PendantPageLedgerError.invalidLedger
             }
-            self.recordsByIdentity = loaded
-        } catch let error as PendantPageLedgerError {
-            throw error
-        } catch {
-            throw PendantPageLedgerError.invalidLedger
         }
+        // What happened since the snapshot. A line cut short by a crash, or naming a page whose file is gone (it was
+        // removed after the journal was written), is skipped.
+        var lines = 0
+        if let journal = try? Data(contentsOf: journalURL) {
+            for line in journal.split(separator: UInt8(ascii: "\n")) {
+                guard let record = try? decoder.decode(PendantPageRecord.self, from: Data(line)), (try? Self.validate(record.identity)) != nil,
+                      FileManager.default.fileExists(atPath: Self.rawURL(for: record.identity, in: rawPagesURL).path) else { continue }
+                loaded[record.identity] = record
+                lines += 1
+            }
+        }
+        self.recordsByIdentity = loaded
+        self.journalLines = lines
+        recoverOrphanedRawPages()
     }
 
     public convenience init(root: URL) throws {
@@ -131,6 +157,21 @@ public final class PendantPageLedger {
     public var records: [PendantPageRecord] {
         lock.lock(); defer { lock.unlock() }
         return recordsByIdentity.values.sorted { $0.receivedAt < $1.receivedAt }
+    }
+
+    /// The number of pages, without building the sorted list.
+    public var recordCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return recordsByIdentity.count
+    }
+
+    /// Makes every page stored so far durable. The pendant must not be told to free pages before this has returned.
+    public func flush() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard FileManager.default.fileExists(atPath: journalURL.path) else { return }
+        let handle = try FileHandle(forWritingTo: journalURL)
+        defer { try? handle.close() }
+        try handle.synchronize()
     }
 
     public func record(for identity: PendantPageIdentity) -> PendantPageRecord? {
@@ -161,7 +202,7 @@ public final class PendantPageLedger {
         let record = PendantPageRecord(identity: identity, rawPageHash: hash, receivedAt: receivedAt, state: .received, verification: .pending)
         recordsByIdentity[identity] = record
         do {
-            try persist()
+            try appendToJournal(record)
         } catch {
             recordsByIdentity.removeValue(forKey: identity)
             throw error
@@ -233,22 +274,64 @@ public final class PendantPageLedger {
         let old = recordsByIdentity[record.identity]
         recordsByIdentity[record.identity] = record
         do {
-            try persist()
+            try appendToJournal(record)
         } catch {
             recordsByIdentity[record.identity] = old
             throw error
         }
     }
 
+    /// Writes the whole list as the snapshot and starts a new, empty journal.
     private func persist() throws {
         let document = Document(version: 1, records: recordsByIdentity.values.sorted { $0.receivedAt < $1.receivedAt })
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(document)
         try data.write(to: ledgerURL, options: .atomic)
+        try? FileManager.default.removeItem(at: journalURL)
+        journalLines = 0
     }
 
-    private func rawURL(for identity: PendantPageIdentity) -> URL {
+    /// Adds one line to the journal (a changed page replaces its earlier line when read back).
+    private func appendToJournal(_ record: PendantPageRecord) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var line = try encoder.encode(record)
+        line.append(UInt8(ascii: "\n"))
+        if !FileManager.default.fileExists(atPath: journalURL.path) {
+            guard FileManager.default.createFile(atPath: journalURL.path, contents: nil) else { throw PendantPageLedgerError.invalidLedger }
+        }
+        let handle = try FileHandle(forWritingTo: journalURL)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: line)
+        journalLines += 1
+        if journalLines >= journalCompactionThreshold { try? persist() }
+    }
+
+    /// A raw page file with no record means the app stopped between writing the page and noting it. The page is
+    /// real (the pendant may already have freed it), so it gets a record: the file's own hash, received when the
+    /// file was written.
+    private func recoverOrphanedRawPages() {
+        guard let files = FileManager.default.enumerator(at: rawPagesURL, includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey]) else { return }
+        let basePath = rawPagesURL.path + "/"
+        for case let url as URL in files where url.pathExtension == "raw" {
+            let relative = url.standardizedFileURL.path.hasPrefix(basePath) ? String(url.standardizedFileURL.path.dropFirst(basePath.count)) : ""
+            let parts = relative.split(separator: "/").map(String.init)
+            guard parts.count == 4, let name = parts.last?.dropLast(4).split(separator: "-"), name.count == 2,
+                  let sequence = Int(name[0]), let pageIndex = Int(name[1]) else { continue }
+            let identity = PendantPageIdentity(deviceID: parts[0], sessionID: parts[1], runID: parts[2], sequence: sequence, pageIndex: pageIndex)
+            guard recordsByIdentity[identity] == nil, (try? Self.validate(identity)) != nil, let data = try? Data(contentsOf: url) else { continue }
+            let received = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+            let record = PendantPageRecord(identity: identity, rawPageHash: Self.sha256Hex(data), receivedAt: received, state: .received, verification: .pending)
+            recordsByIdentity[identity] = record
+            try? appendToJournal(record)
+        }
+    }
+
+    private func rawURL(for identity: PendantPageIdentity) -> URL { Self.rawURL(for: identity, in: rawPagesURL) }
+
+    private static func rawURL(for identity: PendantPageIdentity, in rawPagesURL: URL) -> URL {
         rawPagesURL
             .appendingPathComponent(identity.deviceID, isDirectory: true)
             .appendingPathComponent(identity.sessionID, isDirectory: true)

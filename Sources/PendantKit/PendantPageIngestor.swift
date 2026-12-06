@@ -44,7 +44,10 @@ public actor PendantPageIngestor {
         }
     }
 
-    public func recordCount() -> Int { ledger.records.count }
+    public func recordCount() -> Int { ledger.recordCount }
+
+    /// Makes the pages stored so far durable (see `PendantPageLedger.flush`).
+    public nonisolated func flush() throws { try ledger.flush() }
     public func records() -> [PendantPageRecord] { ledger.records }
 
     /// The pendant's messages are protobuf3, which leaves any field equal to 0 off the wire. So an

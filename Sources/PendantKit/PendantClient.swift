@@ -243,6 +243,11 @@ public final class PendantClient: NSObject, ObservableObject {
             lastEvent = "Nothing was safe to free on the pendant"
             return 0
         }
+        // The pages are on disk; make the list that names them durable too before the pendant forgets them.
+        do { try pageIngestor?.flush() } catch {
+            lastEvent = "Could not save the list of stored pages, so nothing was freed on the pendant"
+            return 0
+        }
         let count = ackTracker.storedCount
         send(.deleteFlashPages(olderThanOrEqualToIndex: UInt32(index)))
         requestDeviceStatus()   // so the storage line shows the result
