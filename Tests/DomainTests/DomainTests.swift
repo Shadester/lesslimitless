@@ -63,6 +63,19 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(decoded.hiddenSegmentIDs, [music.id])
     }
 
+    func testAdoptingSpeakerNamesKeepsOnlyLabelsInTheTranscriptAndNeverOverwrites() {
+        var recording = LibraryRecording(
+            title: "T", source: .systemAudio,
+            transcriptSegments: [
+                TranscriptSegment(startTime: 0, endTime: 1, text: "a", speaker: "Speaker 1"),
+                TranscriptSegment(startTime: 1, endTime: 2, text: "b", speaker: "Speaker 2")
+            ],
+            speakerNames: ["Speaker 1": "Anna", "Erik": "Erik"]
+        )
+        recording.adoptSpeakerNames(["Speaker 1": "Annika", "Speaker 2": "Erik", "Erik": "Erik", "Speaker 9": "Ghost"])
+        XCTAssertEqual(recording.speakerNames, ["Speaker 1": "Anna", "Speaker 2": "Erik"])
+    }
+
     func testCleanTextIsFoundSeparatelyFromTheSummaryAndExported() {
         let recording = LibraryRecording(
             title: "T", source: .systemAudio,

@@ -613,7 +613,7 @@ final class LibraryController: ObservableObject {
                 latest.generatedArtifacts.append(artifact)
                 latest.decisions = parsed.decisions
                 latest.openQuestions = parsed.openQuestions
-                latest.speakerNames.merge(parsed.speakers) { yours, _ in yours } // a name already set, by hand or earlier, is kept
+                latest.adoptSpeakerNames(parsed.speakers)
                 // Re-summarizing (manual re-click, or after a re-transcribe) reruns this
                 // whole method, so a naive replace would reset every item back to .open.
                 // Carry over completion by matching normalized text against the previous

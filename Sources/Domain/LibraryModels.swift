@@ -158,6 +158,17 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// The transcript without the lines the user hid.
     public var visibleSegments: [TranscriptSegment] { transcriptSegments.filter { !hiddenSegmentIDs.contains($0.id) } }
 
+    /// Takes the names a summary found for speaker labels. Only labels that are on transcript lines count, and a name
+    /// already set (by hand or earlier) is kept. Entries for labels that are not in the transcript, such as "Erik": "Erik"
+    /// from a summary that was given names instead of labels, are dropped.
+    public mutating func adoptSpeakerNames(_ found: [String: String]) {
+        let labels = Set(transcriptSegments.compactMap(\.speaker))
+        speakerNames = speakerNames.filter { labels.contains($0.key) }
+        for (label, name) in found where labels.contains(label) && label != name && speakerNames[label] == nil {
+            speakerNames[label] = name
+        }
+    }
+
     /// The name to show for a diarized label: the real name when the summary found one.
     public func speakerName(_ label: String) -> String { speakerNames[label] ?? label }
 
