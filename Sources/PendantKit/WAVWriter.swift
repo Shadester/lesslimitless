@@ -28,14 +28,15 @@ public enum WAVWriter {
         appendLE(UInt16(16), to: &data)
         data.append(contentsOf: Array("data".utf8))
         appendLE(UInt32(payloadBytes), to: &data)
-        for sample in samples {
-            let value: Int16
-            if !sample.isFinite || sample <= -1 { value = Int16.min }
-            else if sample >= 1 { value = Int16.max }
-            else { value = Int16((sample * 32767).rounded()) }
-            appendLE(UInt16(bitPattern: value), to: &data)
-        }
+        for sample in samples { appendLE(UInt16(bitPattern: pcm16Value(sample)), to: &data) }
         return data
+    }
+
+    /// One float sample (-1...1) as a 16-bit sample. Shared by every writer so they all round the same way.
+    public static func pcm16Value(_ sample: Float) -> Int16 {
+        if !sample.isFinite || sample <= -1 { return Int16.min }
+        if sample >= 1 { return Int16.max }
+        return Int16((sample * 32767).rounded())
     }
 
     public static func writePCM16(samples: [Float], to url: URL, sampleRate: Int = 16_000, channels: Int = 1) throws {
