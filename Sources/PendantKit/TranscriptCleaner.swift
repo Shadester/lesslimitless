@@ -43,9 +43,9 @@ public struct TranscriptCleaner {
     }
 
     /// The clean text of `transcript` (lines from `MeetingSummarizer.transcriptText`), piece by piece, laid out as
-    /// heading, notes, a rule, then the turns. `onPiece` reports how many pieces are done out of the total.
+    /// heading, notes, a rule, then the turns. `onPiece` reports, on the main actor, how many pieces are done out of the total.
     public func clean(
-        transcript: String, language: String?, notes: String?, onPiece: (Int, Int) -> Void = { _, _ in }
+        transcript: String, language: String?, notes: String?, onPiece: @MainActor (Int, Int) -> Void = { _, _ in }
     ) async throws -> (text: String, disposition: String) {
         let pieces = MeetingSummarizer.chunks(of: transcript, limit: Self.maximumPieceCharacters)
         let system = Self.systemPrompt(language: language, notes: notes)
@@ -55,7 +55,7 @@ public struct TranscriptCleaner {
             let completion = try await backend.complete(system: system, transcript: piece)
             replies.append(Self.parse(completion.text))
             disposition = completion.disposition
-            onPiece(index + 1, pieces.count)
+            await onPiece(index + 1, pieces.count) // on the main actor: the callback updates what the screen shows
         }
         return (Self.assemble(replies, language: language), disposition)
     }
