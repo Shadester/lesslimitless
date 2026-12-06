@@ -22,6 +22,7 @@ struct LibraryDetailView: View {
     @State private var summaryDraft = ""
     @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
+    @FocusState private var titleFocused: Bool
     @State private var tab: DetailTab
     @State private var confirmingClean = false
     @State private var editingCleanText = false
@@ -300,6 +301,10 @@ struct LibraryDetailView: View {
             TextField("Title", text: $draft.title)
                 .font(.largeTitle.bold())
                 .textFieldStyle(.plain)
+                .focused($titleFocused)
+                // The window gives its first text field focus when it opens, which selects the whole title. Give it
+                // up on the next turn of the run loop, so the title is only edited when it is clicked.
+                .onAppear { DispatchQueue.main.async { titleFocused = false; NSApp.keyWindow?.makeFirstResponder(nil) } }
             Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
             if let cutNotice { Text(cutNotice).font(.caption).foregroundStyle(.secondary) }
             if let blocker = cutBlocker, case .pendant = draft.source {

@@ -125,11 +125,12 @@ struct Segment: Encodable {
     let text: String
     let speaker: String?
 
-    init(_ segment: TranscriptSegment) {
+    /// The speaker is the name the user gave the label ("Anna"), or the label itself ("Speaker 1").
+    init(_ segment: TranscriptSegment, in recording: LibraryRecording) {
         start = clock(segment.startTime)
         end = clock(segment.endTime)
         text = segment.text
-        speaker = segment.speaker
+        speaker = segment.speaker.map(recording.speakerName)
     }
 }
 
@@ -145,6 +146,7 @@ struct TaskView: Encodable {
     let text: String
     let state: String
     let owner: String?
+    let dueDate: Date?
     let recordingID: UUID
     let recordingTitle: String
     let recordingStartedAt: Date
@@ -154,6 +156,7 @@ struct TaskView: Encodable {
         text = item.text
         state = item.state.rawValue
         owner = item.owner
+        dueDate = item.dueDate
         recordingID = recording.id
         recordingTitle = recording.title
         recordingStartedAt = recording.startedAt
@@ -168,6 +171,11 @@ struct Detail: Encodable {
     let language: String?
     let hasTranscript: Bool
     let transcriptSegments: Int
+    let decisions: [String]
+    let openQuestions: [String]
+    /// Real names for diarized labels, e.g. "Speaker 1": "Anna". The transcript already uses them.
+    let speakerNames: [String: String]
+    /// Includes the latest "clean text" (the transcript written out as readable prose), if one was made.
     let artifacts: [Artifact]
     let tasks: [TaskView]
 
@@ -176,7 +184,10 @@ struct Detail: Encodable {
         notes = recording.notes
         language = recording.language
         hasTranscript = !recording.transcriptSegments.isEmpty
-        transcriptSegments = recording.transcriptSegments.count
+        transcriptSegments = recording.visibleSegments.count
+        decisions = recording.decisions
+        openQuestions = recording.openQuestions
+        speakerNames = recording.speakerNames
         artifacts = recording.generatedArtifacts.map { Artifact(kind: $0.kind, text: $0.text) }
         tasks = recording.actionItems.map { TaskView($0, in: recording) }
     }
@@ -251,9 +262,9 @@ func run(_ raw: [String]) async throws {
         let queryWords = Set(words(query))
         let hits = await store.search(query).filter { wanted.matches($0.recording) }.prefix(try limit(from: args, default: 20))
         try emit(hits.map { hit in
-            let segments = hit.recording.transcriptSegments.filter { !queryWords.isDisjoint(with: words($0.text)) }.prefix(3)
+            let segments = hit.recording.visibleSegments.filter { !queryWords.isDisjoint(with: words($0.text)) }.prefix(3)
             return Hit(recording: Summary(hit.recording), score: hit.score,
-                       matchedFields: hit.matchedFields.map(\.rawValue).sorted(), segments: segments.map(Segment.init))
+                       matchedFields: hit.matchedFields.map(\.rawValue).sorted(), segments: segments.map { Segment($0, in: hit.recording) })
         })
 
     case "list":
@@ -268,7 +279,10 @@ func run(_ raw: [String]) async throws {
         let recording = try resolve(args.positional.first, in: recordings)
         let start = try args.value("start").map(parseTime)
         let end = try args.value("end").map(parseTime)
-        try emit(recording.transcript(from: start, to: end).map(Segment.init))
+        // Lines the user hid (background music, noise) are not part of what was said.
+        var visible = recording
+        visible.transcriptSegments = recording.visibleSegments
+        try emit(visible.transcript(from: start, to: end).map { Segment($0, in: recording) })
 
     case "tasks":
         let state = args.value("state") ?? "open"
