@@ -66,13 +66,7 @@ struct LibraryDetailView: View {
         }
         .onDeleteCommand { if !selectedLines.isEmpty { pendingDelete = selectedLines } }
         .onExitCommand { selectedLines = [] }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                // Stays in view while the transcript scrolls, next to the player.
-                if !selectedLines.isEmpty { selectionBar }
-                if draft.mediaRelativePath != nil { playerBar }
-            }
-        }
+        .safeAreaInset(edge: .bottom) { if draft.mediaRelativePath != nil { playerBar } }
         .navigationTitle(draft.title)
         .toolbar {
             // Its own item with a button-sized frame, so the spinner sits centred in its capsule instead of
@@ -510,20 +504,6 @@ struct LibraryDetailView: View {
                     .disabled(isWorking)
             }
         }
-    }
-
-    private var selectionBar: some View {
-        HStack {
-            Text("\(selectedLines.count) line(s) selected").foregroundStyle(.secondary)
-            Spacer()
-            Button("Hide") { hideLines(selectedLines) }
-            Button("Copy") { copyLines(selectedLines) }
-            Button("Delete…", role: .destructive) { pendingDelete = selectedLines }
-            Button("Clear") { selectedLines = [] }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
     }
 
     private func hideLines(_ ids: Set<UUID>) {
