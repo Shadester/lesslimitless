@@ -1,7 +1,6 @@
 import Combine
 import Domain
 import Foundation
-import NaturalLanguage
 import PendantKit
 
 @MainActor
@@ -416,7 +415,7 @@ final class LibraryController: ObservableObject {
         let audioSeconds = WAVInfo.seconds(of: mediaURL)
         // Starts a little before where the old transcript ends, so a sentence cut in two is written whole.
         let tailStart: TimeInterval? = {
-            guard incremental, job.engine == .whisper, let through = recording.transcribedThrough, let total = audioSeconds,
+            guard incremental, let through = recording.transcribedThrough, let total = audioSeconds,
                   !recording.transcriptSegments.isEmpty, total > through + 5 else { return nil }
             return max(0, through - 10)
         }()
@@ -453,22 +452,12 @@ final class LibraryController: ObservableObject {
             expectsTimestampedJSON: job.expectsTimestampedJSON
         )
         do {
-            let transcribed: (segments: [TranscriptSegment], language: String?)
-            if job.engine == .fluidAudio {
-                setStage("Transcribing with FluidAudio", for: activity)
-                let segments = try await FluidAudioTranscriber.transcribe(mediaURL).collapsingHallucinatedRepeats().droppingKnownHallucinations()
-                // Parakeet does not report a language; read it off the text so summaries and translation know it.
-                let language = NLLanguageRecognizer.dominantLanguage(for: segments.map(\.text).joined(separator: " "))?.rawValue
-                transcribed = (segments, language)
-                setStage(nil, for: activity)
-            } else {
-                let relay = ProgressRelay(self, activity: activity)
-                let result = try await Task.detached(priority: .utility) {
-                    let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
-                    return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
-                }.value
-                transcribed = (result.segments, result.language)
-            }
+            let relay = ProgressRelay(self, activity: activity)
+            let result = try await Task.detached(priority: .utility) {
+                let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
+                return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
+            }.value
+            let transcribed = (segments: result.segments, language: result.language)
             // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
             // the transcript is kept without speakers rather than failing the recording.
             var segments = transcribed.segments

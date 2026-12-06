@@ -23,7 +23,6 @@ enum SummaryProviderKind: String, CaseIterable, Identifiable {
 final class AppSettingsController: ObservableObject {
     @Published var whisperExecutablePath: String { didSet { defaults.set(whisperExecutablePath, forKey: Keys.whisperExecutable) } }
     @Published var whisperModelPath: String { didSet { defaults.set(whisperModelPath, forKey: Keys.whisperModel) } }
-    @Published var transcriptionEngine: TranscriptionEngine { didSet { defaults.set(transcriptionEngine.rawValue, forKey: Keys.transcriptionEngine) } }
     @Published var transcriptionLanguage: TranscriptionLanguage { didSet { defaults.set(transcriptionLanguage.rawValue, forKey: Keys.transcriptionLanguage) } }
     /// Minutes of silence after which the next pendant audio starts a new recording.
     @Published var encounterGapMinutes: Double { didSet { defaults.set(encounterGapMinutes, forKey: Keys.encounterGapMinutes) } }
@@ -54,7 +53,6 @@ final class AppSettingsController: ObservableObject {
         static let whisperExecutable = "LessLimitless.whisperExecutable"
         static let whisperModel = "LessLimitless.whisperModel"
         static let transcriptionLanguage = "LessLimitless.transcriptionLanguage"
-        static let transcriptionEngine = "LessLimitless.transcriptionEngine"
         static let encounterGapMinutes = "LessLimitless.encounterGapMinutes"
         static let freePendantStorage = "LessLimitless.freePendantStorageAfterSync"
         static let autoSyncPendant = "LessLimitless.autoSyncPendant"
@@ -81,7 +79,6 @@ final class AppSettingsController: ObservableObject {
         let savedModel = defaults.string(forKey: Keys.whisperModel)
             .flatMap { FileManager.default.isReadableFile(atPath: $0) ? $0 : nil }
         whisperModelPath = savedModel ?? Self.modelStore.bestInstalled().map { Self.modelStore.url(for: $0).path } ?? ""
-        transcriptionEngine = defaults.string(forKey: Keys.transcriptionEngine).flatMap(TranscriptionEngine.init) ?? .whisper
         transcriptionLanguage = defaults.string(forKey: Keys.transcriptionLanguage).flatMap(TranscriptionLanguage.init) ?? .auto
         let savedGap = defaults.double(forKey: Keys.encounterGapMinutes)
         encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
@@ -191,7 +188,6 @@ final class AppSettingsController: ObservableObject {
     }
 
     var transcriptionJobTemplate: LocalTranscriptionJob? {
-        if transcriptionEngine == .fluidAudio { return .fluidAudio }
         guard whisperExecutableIsUsable, !whisperModelPath.isEmpty else { return nil }
         let executable = URL(fileURLWithPath: whisperExecutablePath)
         let model = URL(fileURLWithPath: whisperModelPath)

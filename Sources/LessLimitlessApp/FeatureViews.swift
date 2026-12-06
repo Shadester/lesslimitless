@@ -758,21 +758,12 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Local transcription") {
-                Picker("Engine", selection: $settings.transcriptionEngine) {
-                    ForEach(TranscriptionEngine.allCases) { engine in Text(engine.label).tag(engine) }
+                Picker("Spoken language", selection: $settings.transcriptionLanguage) {
+                    ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
                 }
-                Text(settings.transcriptionEngine == .whisper
-                     ? "whisper.cpp knows about 99 languages and lets you pick the language."
-                     : "FluidAudio runs Parakeet on the Neural Engine, several times faster than whisper. It knows 25 European languages (including Swedish and English), finds the language itself, and downloads its model once on first use. In a test on one noisy Swedish recording it made more mistakes than whisper, so compare on your own recordings.")
+                Text("Transcripts are written in the language spoken. Auto-detect listens across the whole recording; pick a language if it ever guesses wrong. For an English version of a recording, use Actions > Translate to English.")
                     .font(.caption).foregroundStyle(.secondary)
-                if settings.transcriptionEngine == .whisper {
-                    Picker("Spoken language", selection: $settings.transcriptionLanguage) {
-                        ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
-                    }
-                    Text("Transcripts are written in the language spoken. Auto-detect listens across the whole recording; pick a language if it ever guesses wrong. For an English version of a recording, use Actions > Translate to English.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    WhisperModelPicker()
-                }
+                WhisperModelPicker()
                 VStack(alignment: .leading, spacing: 6) {
                     Button("Re-transcribe All Recordings…") { confirmingRetranscribeAll = true }
                         .disabled(settings.transcriptionJobTemplate == nil || library.transcribingID != nil)
@@ -784,15 +775,13 @@ struct SettingsView: View {
                     Text("Use after changing the model or language. Replaces existing transcripts and summaries.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if settings.transcriptionEngine == .whisper {
-                    DisclosureGroup("Advanced") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            FilePathField(label: "whisper.cpp executable", text: $settings.whisperExecutablePath,
-                                          kind: .executable, detected: settings.detectedExecutable(.whisper))
-                            FilePathField(label: "Model file", text: $settings.whisperModelPath, kind: .file, detected: nil)
-                        }
-                        .padding(.top, 6)
+                DisclosureGroup("Advanced") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        FilePathField(label: "whisper.cpp executable", text: $settings.whisperExecutablePath,
+                                      kind: .executable, detected: settings.detectedExecutable(.whisper))
+                        FilePathField(label: "Model file", text: $settings.whisperModelPath, kind: .file, detected: nil)
                     }
+                    .padding(.top, 6)
                 }
             }
             Section("Pendant") {

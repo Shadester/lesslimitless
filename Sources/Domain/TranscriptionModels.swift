@@ -23,20 +23,6 @@ public enum TranscriptionLanguage: String, CaseIterable, Identifiable, Sendable,
     }
 }
 
-/// Which program turns audio into text.
-public enum TranscriptionEngine: String, CaseIterable, Identifiable, Sendable, Codable {
-    case whisper, fluidAudio
-
-    public var id: Self { self }
-
-    public var label: String {
-        switch self {
-        case .whisper: "whisper.cpp"
-        case .fluidAudio: "FluidAudio (Parakeet)"
-        }
-    }
-}
-
 /// A local executable transcription request. `arguments` are passed directly to
 /// `Process`; no shell, command string, or network endpoint is involved.
 public struct LocalTranscriptionJob: Sendable, Equatable {
@@ -46,8 +32,6 @@ public struct LocalTranscriptionJob: Sendable, Equatable {
     public let timeout: TimeInterval
     public let maximumOutputBytes: Int
     public let expectsTimestampedJSON: Bool
-    /// `.fluidAudio` jobs run in the app, not through `executableURL`, which is then unused.
-    public let engine: TranscriptionEngine
 
     public init(
         executableURL: URL,
@@ -55,8 +39,7 @@ public struct LocalTranscriptionJob: Sendable, Equatable {
         arguments: [String],
         timeout: TimeInterval = 300,
         maximumOutputBytes: Int = 1_048_576,
-        expectsTimestampedJSON: Bool = true,
-        engine: TranscriptionEngine = .whisper
+        expectsTimestampedJSON: Bool = true
     ) {
         self.executableURL = executableURL
         self.audioURL = audioURL
@@ -64,12 +47,6 @@ public struct LocalTranscriptionJob: Sendable, Equatable {
         self.timeout = timeout
         self.maximumOutputBytes = maximumOutputBytes
         self.expectsTimestampedJSON = expectsTimestampedJSON
-        self.engine = engine
-    }
-
-    /// A request for the in-app FluidAudio engine; the audio is filled in per recording.
-    public static var fluidAudio: LocalTranscriptionJob {
-        LocalTranscriptionJob(executableURL: URL(fileURLWithPath: "/"), audioURL: URL(fileURLWithPath: "/placeholder.wav"), arguments: [], engine: .fluidAudio)
     }
 
     /// Arguments for a whisper.cpp-compatible command line.
