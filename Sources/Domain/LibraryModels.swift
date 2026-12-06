@@ -21,6 +21,13 @@ public struct ClockAnchor: Codable, Hashable, Sendable {
         self.audioOffset = audioOffset
         self.wallTime = wallTime
     }
+
+    /// True when `new` starts with exactly the pages `old` has: the recording only grew at its end, so a transcript of
+    /// the old audio is still right for the first part of the new audio.
+    public static func extends(_ old: [ClockAnchor], by new: [ClockAnchor]) -> Bool {
+        guard !old.isEmpty, new.count >= old.count else { return false }
+        return zip(old, new).allSatisfy { abs($0.audioOffset - $1.audioOffset) < 0.01 && abs($0.wallTime.timeIntervalSince($1.wallTime)) < 1 }
+    }
 }
 
 public struct LibraryGeneratedArtifact: Identifiable, Codable, Hashable, Sendable {
@@ -67,6 +74,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var hiddenSegmentIDs: Set<UUID>
     /// Maps audio offsets to the time of day, in order of offset. Empty when unknown: `startedAt + offset` is used then.
     public var clockAnchors: [ClockAnchor]
+    /// The transcript is right for the audio from 0 to this many seconds. When the audio grows at the end, only
+    /// the rest needs transcribing. Nil: unknown, so the whole audio is transcribed again.
+    public var transcribedThrough: TimeInterval?
     /// Real names for diarized labels, e.g. ["Speaker 1": "Anna"], as far as the summary could tell.
     public var speakerNames: [String: String]
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
@@ -100,6 +110,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         speakerNames: [String: String] = [:],
         hiddenSegmentIDs: Set<UUID> = [],
         clockAnchors: [ClockAnchor] = [],
+        transcribedThrough: TimeInterval? = nil,
         language: String? = nil,
         pendantEncounterKey: String? = nil
     ) {
@@ -123,13 +134,14 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.speakerNames = speakerNames
         self.hiddenSegmentIDs = hiddenSegmentIDs
         self.clockAnchors = clockAnchors
+        self.transcribedThrough = transcribedThrough
         self.language = language
         self.pendantEncounterKey = pendantEncounterKey
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, clockAnchors, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, clockAnchors, transcribedThrough, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -159,6 +171,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             speakerNames: try values.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:],
             hiddenSegmentIDs: try values.decodeIfPresent(Set<UUID>.self, forKey: .hiddenSegmentIDs) ?? [],
             clockAnchors: try values.decodeIfPresent([ClockAnchor].self, forKey: .clockAnchors) ?? [],
+            transcribedThrough: try values.decodeIfPresent(TimeInterval.self, forKey: .transcribedThrough),
             language: try values.decodeIfPresent(String.self, forKey: .language),
             pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey)
         )

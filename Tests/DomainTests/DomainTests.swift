@@ -377,6 +377,38 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(recording.transcript().count, 3)
     }
 
+    func testAudioThatOnlyGrewAtTheEndKeepsItsFirstPages() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = [ClockAnchor(audioOffset: 0, wallTime: t), ClockAnchor(audioOffset: 1.5, wallTime: t.addingTimeInterval(1.5))]
+        let grown = old + [ClockAnchor(audioOffset: 3, wallTime: t.addingTimeInterval(60))]
+        XCTAssertTrue(ClockAnchor.extends(old, by: grown))
+        XCTAssertFalse(ClockAnchor.extends(old, by: Array(grown.dropFirst())), "an earlier page is missing")
+        XCTAssertFalse(ClockAnchor.extends(old, by: [old[0], ClockAnchor(audioOffset: 1.5, wallTime: t.addingTimeInterval(30))] + [grown[2]]), "a page moved")
+        XCTAssertFalse(ClockAnchor.extends([], by: grown), "nothing to continue from")
+        XCTAssertFalse(ClockAnchor.extends(grown, by: old), "it got shorter")
+    }
+
+    func testNewLinesTakeTheLabelsTheOldLinesAlreadyHave() {
+        let old = [
+            TranscriptSegment(startTime: 0, endTime: 10, text: "a", speaker: "Speaker 1"),
+            TranscriptSegment(startTime: 10, endTime: 20, text: "b", speaker: "Speaker 2")
+        ]
+        // The diarizer of the whole, longer audio calls the voices x (first 10 s, later too), y (10-20 s) and z (new).
+        let spans = [
+            SpeakerSpan(id: "y", start: 0, end: 10), SpeakerSpan(id: "x", start: 10, end: 20),
+            SpeakerSpan(id: "y", start: 20, end: 25), SpeakerSpan(id: "x", start: 25, end: 30), SpeakerSpan(id: "z", start: 30, end: 40)
+        ]
+        let new = [
+            TranscriptSegment(startTime: 20, endTime: 25, text: "c"),
+            TranscriptSegment(startTime: 25, endTime: 30, text: "d"),
+            TranscriptSegment(startTime: 30, endTime: 40, text: "e"),
+            TranscriptSegment(startTime: 50, endTime: 55, text: "f")
+        ]
+        let all = new.assigningSpeakers(spans, keeping: old)
+        XCTAssertEqual(all.map(\.text), ["a", "b", "c", "d", "e", "f"])
+        XCTAssertEqual(all.map(\.speaker), ["Speaker 1", "Speaker 2", "Speaker 1", "Speaker 2", "Speaker 3", nil])
+    }
+
     func testTimeOfDayFollowsThePagesAcrossGapsAndIsAlways24Hour() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Stockholm")!

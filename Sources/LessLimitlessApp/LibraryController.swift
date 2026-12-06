@@ -306,6 +306,11 @@ final class LibraryController: ObservableObject {
                             latest.mediaRelativePath = relative
                             latest.endedAt = ended ?? existing.endedAt
                             latest.processingState = .captured
+                            // The audio only grew at its end when its first pages are unchanged: then the transcript is
+                            // still right for them and only the new part is transcribed. Otherwise start over.
+                            if !ClockAnchor.extends(existing.clockAnchors, by: anchors) || existing.transcriptSegments.isEmpty {
+                                latest.transcribedThrough = nil
+                            }
                         }
                     }
                     if let index = known.firstIndex(where: { $0.id == existing.id }) { known[index] = updated }
@@ -396,7 +401,9 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    func transcribe(_ recording: LibraryRecording, job: LocalTranscriptionJob) async {
+    /// `incremental`: when the audio only grew at its end since the transcript was made, transcribe just the new
+    /// part and keep the lines before it (with the user's edits and speaker names). "Transcribe Again" is not incremental.
+    func transcribe(_ recording: LibraryRecording, job: LocalTranscriptionJob, incremental: Bool = false) async {
         guard let store, let mediaURL = await mediaURL(for: recording), !mediaURL.hasDirectoryPath else {
             errorMessage = "Transcription requires a single local audio file"
             return
@@ -406,11 +413,24 @@ final class LibraryController: ObservableObject {
         let activity = begin(.transcribing, recording: recording.id)
         defer { end(activity) }
 
+        let audioSeconds = WAVInfo.seconds(of: mediaURL)
+        // Starts a little before where the old transcript ends, so a sentence cut in two is written whole.
+        let tailStart: TimeInterval? = {
+            guard incremental, job.engine == .whisper, let through = recording.transcribedThrough, let total = audioSeconds,
+                  !recording.transcriptSegments.isEmpty, total > through + 5 else { return nil }
+            return max(0, through - 10)
+        }()
+
         // "Auto" language: whisper's own guess uses only the first 30 seconds, and a recording that starts with
         // noise or a few words gets called English and then written out as English. Listen across the whole
         // recording instead, and tell whisper the answer.
         var arguments = job.arguments.map { $0 == job.audioURL.path ? mediaURL.path : $0 }
-        if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
+        if let tailStart {
+            // The language is known from the first transcript. whisper keeps its timestamps relative to the whole file.
+            if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
+               let language = recording.language { arguments[flag + 1] = language }
+            arguments += ["-ot", String(Int(tailStart * 1000))]
+        } else if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
            let modelFlag = arguments.firstIndex(of: "-m"), arguments.indices.contains(modelFlag + 1) {
             setStage("Detecting the language", for: activity)
             let executable = job.executableURL, model = URL(fileURLWithPath: arguments[modelFlag + 1])
@@ -427,7 +447,8 @@ final class LibraryController: ObservableObject {
             executableURL: job.executableURL,
             audioURL: mediaURL,
             arguments: arguments,
-            timeout: job.timeout,
+            // A whole day of audio needs more than the usual limit: allow a quarter of its length, plus a margin.
+            timeout: max(job.timeout, (audioSeconds ?? 0) / 4 + 300),
             maximumOutputBytes: job.maximumOutputBytes,
             expectsTimestampedJSON: job.expectsTimestampedJSON
         )
@@ -451,19 +472,33 @@ final class LibraryController: ObservableObject {
             // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
             // the transcript is kept without speakers rather than failing the recording.
             var segments = transcribed.segments
+            // Incremental: the lines before the new part stay exactly as they are, and only the new lines are added.
+            let kept = tailStart.map { start in recording.transcriptSegments.filter { $0.endTime <= start } } ?? []
+            if tailStart != nil { segments = segments.filter { $0.startTime >= (tailStart ?? 0) - 0.5 } }
             if !segments.isEmpty {
                 setStage("Telling speakers apart", for: activity)
                 if let spans = try? await SpeakerDiarizer.spans(in: mediaURL), !spans.isEmpty {
-                    segments = segments.droppingUnvoiced(spans).assigningSpeakers(spans)
+                    segments = segments.droppingUnvoiced(spans)
+                    segments = tailStart == nil ? segments.assigningSpeakers(spans) : segments.assigningSpeakers(spans, keeping: kept)
+                } else {
+                    segments = kept + segments
                 }
                 setStage(nil, for: activity)
+            } else {
+                segments = kept
             }
+            let incrementalRun = tailStart != nil
             try await store.update(id: recording.id) {
                 $0.transcriptSegments = segments
-                $0.hiddenSegmentIDs = [] // the lines are new
-                $0.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
+                if incrementalRun {
+                    $0.hiddenSegmentIDs.formIntersection(Set(segments.map(\.id))) // hidden lines that are kept stay hidden
+                } else {
+                    $0.hiddenSegmentIDs = [] // the lines are new
+                    $0.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
+                }
                 $0.englishSegments = [] // a translation of the old transcript no longer fits
-                $0.language = transcribed.language
+                $0.language = transcribed.language ?? $0.language
+                $0.transcribedThrough = audioSeconds
                 $0.processingState = .ready
             }
             await reload()
@@ -672,7 +707,7 @@ final class LibraryController: ObservableObject {
         defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
 
         while !isCuttingConversations, let next = recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil }) {
-            await transcribe(next, job: job)
+            await transcribe(next, job: job, incremental: true)
             if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
                 await generateSummary(updated, backend: summaryBackend)
             }
@@ -963,6 +998,7 @@ extension LibraryController {
                 if allTranscribed {
                     latest.englishSegments = []
                     latest.transcriptSegments = transcript
+                    latest.transcribedThrough = nil // made of several transcripts: no single end to continue from
                     latest.processingState = .ready
                 }
                 latest.generatedArtifacts = []

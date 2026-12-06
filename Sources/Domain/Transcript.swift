@@ -203,6 +203,34 @@ extension Array where Element == TranscriptSegment {
         return kept.isEmpty ? self : kept
     }
 
+    /// For a transcript that grew at the end: the lines in `old` keep their labels and only these (new) lines are
+    /// labelled, from a diarization of all the audio. A voice the diarizer found in the old part takes the label the
+    /// old lines gave it (the label with the most overlap); a voice heard only now gets the next "Speaker N".
+    public func assigningSpeakers(_ spans: [SpeakerSpan], keeping old: [TranscriptSegment]) -> [TranscriptSegment] {
+        func overlap(_ a: TranscriptSegment, _ b: SpeakerSpan) -> TimeInterval {
+            Swift.min(a.endTime, b.end) - Swift.max(a.startTime, b.start)
+        }
+        var votes: [String: [String: TimeInterval]] = [:]
+        for line in old {
+            guard let label = line.speaker else { continue }
+            for span in spans where overlap(line, span) > 0 { votes[span.id, default: [:]][label, default: 0] += overlap(line, span) }
+        }
+        var labelOf: [String: String] = votes.compactMapValues { $0.max { $0.value < $1.value }?.key }
+        var next = (old.compactMap(\.speaker).compactMap { Int($0.replacingOccurrences(of: "Speaker ", with: "")) }.max() ?? 0) + 1
+        return old + map { line in
+            var best: (id: String, time: TimeInterval)?
+            for span in spans where overlap(line, span) > 0 {
+                let total = spans.filter { $0.id == span.id }.reduce(0) { $0 + Swift.max(0, overlap(line, $1)) }
+                if best == nil || total > best!.time || (total == best!.time && span.id < best!.id) { best = (span.id, total) }
+            }
+            guard let id = best?.id else { return line }
+            if labelOf[id] == nil { labelOf[id] = "Speaker \(next)"; next += 1 }
+            var labelled = line
+            labelled.speaker = labelOf[id]
+            return labelled
+        }
+    }
+
     /// Gives each segment the voice that overlaps it most, named "Speaker 1", "Speaker 2", ... in order of first
     /// appearance. A segment no voice overlaps keeps no speaker.
     public func assigningSpeakers(_ spans: [SpeakerSpan]) -> [TranscriptSegment] {
