@@ -470,6 +470,11 @@ struct PendantView: View {
     @EnvironmentObject private var sync: PendantSyncCoordinator
 
     var body: some View {
+        content
+            .task(id: library.recordings.count) { await client.refreshStoredPageCount() }
+    }
+
+    private var content: some View {
         ScrollView {
             VStack(spacing: 24) {
                 FeatureHeader(

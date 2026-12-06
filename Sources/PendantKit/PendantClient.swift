@@ -235,6 +235,11 @@ public final class PendantClient: NSObject, ObservableObject {
         }
     }
 
+    /// Re-reads how many pages the vault holds, e.g. after a recording and its pages were deleted.
+    public func refreshStoredPageCount() async {
+        if let ingestor = pageIngestor { storedPageCount = await ingestor.recordCount() }
+    }
+
     /// Tells the pendant to free the flash pages this download stored in the vault, up
     /// to the last page of an unbroken ascending run (see `StoredPageAckTracker`).
     /// Pages after a failure, or everything if pages arrived out of order, stay on the
