@@ -106,12 +106,17 @@ public enum WhisperLanguageDetector {
     }
 
     static func wavFile(pcm16: Data, sampleRate: Int) -> Data {
+        wavHeader(byteCount: pcm16.count, sampleRate: sampleRate) + pcm16
+    }
+
+    /// The 44-byte header of a mono 16-bit PCM WAV with `byteCount` bytes of samples.
+    static func wavHeader(byteCount: Int, sampleRate: Int) -> Data {
         func le32(_ v: Int) -> Data { Data([UInt8(v & 255), UInt8(v >> 8 & 255), UInt8(v >> 16 & 255), UInt8(v >> 24 & 255)]) }
         func le16(_ v: Int) -> Data { Data([UInt8(v & 255), UInt8(v >> 8 & 255)]) }
         var data = Data("RIFF".utf8)
-        data += le32(36 + pcm16.count) + Data("WAVEfmt ".utf8) + le32(16) + le16(1) + le16(1)
+        data += le32(36 + byteCount) + Data("WAVEfmt ".utf8) + le32(16) + le16(1) + le16(1)
         data += le32(sampleRate) + le32(sampleRate * 2) + le16(2) + le16(16)
-        data += Data("data".utf8) + le32(pcm16.count) + pcm16
+        data += Data("data".utf8) + le32(byteCount)
         return data
     }
 }

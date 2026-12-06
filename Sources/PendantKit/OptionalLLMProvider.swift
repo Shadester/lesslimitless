@@ -104,21 +104,17 @@ public struct OptionalLLMProvider: Sendable {
 
     private func validate(_ configuration: OptionalLLMConfiguration) throws -> URL {
         let url = configuration.endpoint
-        guard !configuration.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let host = url.host?.lowercased(), !host.isEmpty else {
+        guard !configuration.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw OptionalLLMProviderError.invalidEndpoint
         }
-        guard !host.contains("limitless") else { throw OptionalLLMProviderError.prohibitedEndpoint }
-        if url.scheme?.lowercased() == "https" { return url }
-        guard url.scheme?.lowercased() == "http", Self.isLoopback(host) else {
-            throw OptionalLLMProviderError.invalidEndpoint
+        switch EndpointPolicy.check(url) {
+        case .allowed: return url
+        case .invalid: throw OptionalLLMProviderError.invalidEndpoint
+        case .prohibited: throw OptionalLLMProviderError.prohibitedEndpoint
         }
-        return url
     }
 
-    public static func isLoopback(_ host: String) -> Bool {
-        host == "localhost" || host == "127.0.0.1" || host == "::1"
-    }
+    public static func isLoopback(_ host: String) -> Bool { EndpointPolicy.isLoopback(host) }
 }
 
 private struct ChatRequest: Codable {
