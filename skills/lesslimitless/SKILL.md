@@ -29,6 +29,7 @@ Ask the user before any edit. The app refreshes by itself. Re-summarizing a reco
 
 - Cite the recording title, date and timestamp for each claim.
 - Speakers in a transcript are the names the user gave ("Anna") or labels such as "Speaker 1" when no name is set. Labels come from voice detection and can be wrong: one person may be split into two, and background music can show up as a speaker.
+- `time` comes from the pendant's page clock. If the pendant's clock was never set, or a page was stamped in the future, the app drops that time and shows "times approximate", and the CLI has no flag for it. Treat a time that looks wrong (middle of the night, date mismatch) as unreliable and say so.
 - Lines the user hid are left out of `transcript` and `search`, and the summary and clean text do not use them.
 - Transcripts come from speech recognition and have mistakes. Names and numbers are the usual ones. Say so when a name or number matters.
 - A recording with no transcript (`hasTranscript: false`) has no text yet. Tell the user instead of guessing.
