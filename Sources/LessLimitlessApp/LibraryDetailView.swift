@@ -14,7 +14,9 @@ struct LibraryDetailView: View {
     @State private var showingSuggestions = false
     @State private var showEnglish = false
     @State private var showHidden = false
-    /// Transcript lines waiting for the user to confirm deleting them.
+    /// The selected transcript lines, the one clicked last (where a Shift-click range starts), and lines waiting for the user to confirm deleting them.
+    @State private var selectedLines: Set<UUID> = []
+    @State private var anchorLine: UUID?
     @State private var pendingDelete: Set<UUID> = []
     @State private var editingSummary = false
     @State private var summaryDraft = ""
@@ -62,6 +64,8 @@ struct LibraryDetailView: View {
             }
             .padding()
         }
+        .onDeleteCommand { if !selectedLines.isEmpty { pendingDelete = selectedLines } }
+        .onExitCommand { selectedLines = [] }
         .safeAreaInset(edge: .bottom) { if draft.mediaRelativePath != nil { playerBar } }
         .navigationTitle(draft.title)
         .toolbar {
@@ -159,6 +163,7 @@ struct LibraryDetailView: View {
             Button("Delete \(pendingDelete.count) Line(s)", role: .destructive) {
                 let ids = pendingDelete
                 pendingDelete = []
+                selectedLines.subtract(ids)
                 Task { await library.deleteSegments(ids, in: draft.id) }
             }
         }
@@ -391,6 +396,24 @@ struct LibraryDetailView: View {
                 Toggle("Show \(draft.hiddenSegmentIDs.count) hidden", isOn: $showHidden).toggleStyle(.button).controlSize(.small)
             }
         }
+        if !selectedLines.isEmpty {
+            HStack {
+                Text("\(selectedLines.count) line(s) selected").foregroundStyle(.secondary)
+                Button("Hide") {
+                    let ids = selectedLines
+                    selectedLines = []
+                    Task { await library.setHidden(ids, true, in: draft.id) }
+                }
+                Button("Copy") {
+                    let text = displayedSegments.filter { selectedLines.contains($0.id) }.map(\.text).joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                Button("Delete…", role: .destructive) { pendingDelete = selectedLines }
+                Button("Clear") { selectedLines = [] }
+            }
+            .controlSize(.small)
+        }
         if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
             Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
         }
@@ -409,6 +432,23 @@ struct LibraryDetailView: View {
     private var displayedSegments: [TranscriptSegment] {
         (showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments)
             .filter { showHidden || !draft.hiddenSegmentIDs.contains($0.id) }
+    }
+
+    /// A click selects the line (and plays from it). Shift-click selects everything from the last clicked line; Cmd-click adds or removes one.
+    private func click(_ segment: TranscriptSegment) {
+        let shown = displayedSegments.map(\.id)
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift), let anchor = anchorLine, let a = shown.firstIndex(of: anchor), let b = shown.firstIndex(of: segment.id) {
+            selectedLines = Set(shown[min(a, b)...max(a, b)])
+            return
+        }
+        if flags.contains(.command) {
+            if selectedLines.contains(segment.id) { selectedLines.remove(segment.id) } else { selectedLines.insert(segment.id) }
+        } else {
+            selectedLines = [segment.id]
+            playback.seek(to: segment.startTime)
+        }
+        anchorLine = segment.id
     }
 
     /// Every line (shown or hidden) before or after `segment` in the transcript.
@@ -438,6 +478,7 @@ struct LibraryDetailView: View {
     private func segmentRow(_ segment: TranscriptSegment) -> some View {
         let isActive = playback.currentTime >= segment.startTime && playback.currentTime < segment.endTime
         let hidden = draft.hiddenSegmentIDs.contains(segment.id)
+        let selected = selectedLines.contains(segment.id)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(segment.startTime.formattedDuration)
                 .font(.caption.monospacedDigit())
@@ -464,11 +505,10 @@ struct LibraryDetailView: View {
             .help("Hide or delete this line, or everything above or below it")
         }
         .opacity(hidden ? 0.45 : 1)
-        .textSelection(.enabled)
         .padding(6)
-        .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background(selected ? Color.accentColor.opacity(0.3) : (isActive ? Color.accentColor.opacity(0.15) : .clear), in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
-        .onTapGesture { playback.seek(to: segment.startTime) }
+        .onTapGesture { click(segment) }
         .contextMenu {
             if cutBlocker == nil {
                 Button("Start a New Conversation Here") { runCuts([ConversationCutRequest(time: segment.startTime, title: nil)]) }
