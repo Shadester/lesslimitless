@@ -80,7 +80,7 @@ final class PendantVaultSessionPipelineTests: XCTestCase {
         XCTAssertEqual(try OpusPacketStream.decode(Data(contentsOf: expanded.archivedSessions[0].archive.opusURL)), [Data([1]), Data([2])])
     }
 
-    func testKnownFailedPageQuarantinesItsWholeRecordingGroup() throws {
+    func testKnownFailedPageIsLeftOutAloneAndItsNeighboursAreKept() throws {
         let vault = try makeRoot()
         let archives = try makeRoot()
         defer { try? FileManager.default.removeItem(at: vault); try? FileManager.default.removeItem(at: archives) }
@@ -92,9 +92,10 @@ final class PendantVaultSessionPipelineTests: XCTestCase {
         try ledger.markFailed(failed, reason: "corrupt")
 
         let report = try PendantVaultSessionPipeline(ledger: ledger).archive(to: archives)
-        XCTAssertTrue(report.archivedSessions.isEmpty)
-        XCTAssertTrue(report.failedPages.contains(.failedRecord(failed, reason: "corrupt")))
-        XCTAssertTrue(report.failedPages.contains(.quarantinedIncompleteRecording(otherwiseValid)))
+        XCTAssertEqual(report.failedPages, [.failedRecord(failed, reason: "corrupt")], "only the bad page is reported")
+        XCTAssertEqual(report.loadedPageIdentities, [otherwiseValid])
+        XCTAssertEqual(report.archivedSessions.count, 1)
+        XCTAssertEqual(try OpusPacketStream.decode(Data(contentsOf: report.archivedSessions[0].archive.opusURL)), [Data([2])])
     }
 
     private func pageIdentity(sequence: Int = 0) -> PendantPageIdentity {

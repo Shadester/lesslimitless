@@ -7,13 +7,11 @@ public enum PendantVaultSessionPageFailure: Equatable, Sendable {
     case rawPageUnavailable(PendantPageIdentity)
     case rawPageHashMismatch(PendantPageIdentity, expected: String, actual: String)
     case parseFailed(PendantPageIdentity, reason: String)
-    case quarantinedIncompleteRecording(PendantPageIdentity)
 
     public var identity: PendantPageIdentity {
         switch self {
         case .failedRecord(let identity, _), .rawPageUnavailable(let identity),
-             .rawPageHashMismatch(let identity, _, _), .parseFailed(let identity, _),
-             .quarantinedIncompleteRecording(let identity):
+             .rawPageHashMismatch(let identity, _, _), .parseFailed(let identity, _):
             return identity
         }
     }
@@ -81,6 +79,9 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
     public let latestTimestampMilliseconds: UInt64?
     /// Where each page starts in the audio and when it was recorded: what turns an audio offset into a time of day.
     public let pageOffsets: [PendantPageAudioOffset]
+    /// Pages of this encounter's bursts that could not be used (failed, missing, altered or unreadable). They are
+    /// left out of the audio; the rest of their burst is kept.
+    public let lostPages: Int
 
     public init(
         manifestIndex: Int,
@@ -90,7 +91,8 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         export: DecodedSessionExport,
         earliestTimestampMilliseconds: UInt64?,
         latestTimestampMilliseconds: UInt64?,
-        pageOffsets: [PendantPageAudioOffset] = []
+        pageOffsets: [PendantPageAudioOffset] = [],
+        lostPages: Int = 0
     ) {
         self.manifestIndex = manifestIndex
         self.archiveID = archiveID
@@ -100,6 +102,7 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         self.earliestTimestampMilliseconds = earliestTimestampMilliseconds
         self.latestTimestampMilliseconds = latestTimestampMilliseconds
         self.pageOffsets = pageOffsets
+        self.lostPages = lostPages
     }
 }
 
@@ -212,6 +215,8 @@ public struct PendantVaultSessionPipeline {
         var exported: [PendantLibraryExportedSession] = []
         var skipped: [PendantSkippedEmptySession] = []
         var failed: [PendantFailedExport] = []
+        var lostByBurst: [GroupKey: Int] = [:]
+        for failure in loaded.failures { lostByBurst[GroupKey(failure.identity), default: 0] += 1 }
         for session in loaded.assembly.sessions {
             // Encounters the user deleted must not be decoded again from pages the pendant re-sent.
             if !skippingEncounterKeys.isDisjoint(with: Self.pageKeys(for: session)) { continue }
@@ -227,7 +232,8 @@ public struct PendantVaultSessionPipeline {
                     export: export,
                     earliestTimestampMilliseconds: timestamps.min(),
                     latestTimestampMilliseconds: timestamps.max(),
-                    pageOffsets: Self.audioOffsets(of: session)
+                    pageOffsets: Self.audioOffsets(of: session),
+                    lostPages: Set(session.contributions.map { GroupKey($0.identity) }).reduce(0) { $0 + (lostByBurst[$1] ?? 0) }
                 ))
             } catch DecodedSessionExporterError.noPackets {
                 skipped.append(PendantSkippedEmptySession(manifestIndex: session.index, archiveID: archiveID))
@@ -289,13 +295,6 @@ public struct PendantVaultSessionPipeline {
             }
         }
 
-        let incompleteGroups = Set(failures.map { GroupKey($0.identity) })
-        if !incompleteGroups.isEmpty {
-            let quarantined = loaded.filter { incompleteGroups.contains(GroupKey($0.identity)) }
-            loaded.removeAll { incompleteGroups.contains(GroupKey($0.identity)) }
-            failures.append(contentsOf: quarantined.map { .quarantinedIncompleteRecording($0.identity) })
-        }
-
         let assembly = assembler.assemble(loaded)
         return LoadedPages(pages: loaded, failures: failures, assembly: assembly)
     }
@@ -331,16 +330,25 @@ public struct PendantVaultSessionPipeline {
         let identities = timestampSessions()
             .filter { !wanted.isDisjoint(with: Self.pageKeys(for: $0)) }
             .flatMap { $0.contributions.map(\.identity) }
-        return identities.isEmpty ? 0 : try ledger.remove(identities)
+        guard !identities.isEmpty else { return 0 }
+        // A page that could not be used belongs to no encounter, so it would stay behind once the rest of its burst
+        // is gone. Take it too, unless other usable pages of that burst remain.
+        let removing = Set(identities)
+        let all = ledger.records
+        let stillUsable = Set(all.filter { !removing.contains($0.identity) && $0.state != .failed }.map { GroupKey($0.identity) })
+        let leftovers = all.filter { record in
+            !removing.contains(record.identity) && removing.contains { GroupKey($0) == GroupKey(record.identity) } && !stillUsable.contains(GroupKey(record.identity))
+        }.map(\.identity)
+        return try ledger.remove(identities + leftovers)
     }
 
     /// The encounters as the assembler cuts them, built from page timestamps alone (no audio). Much
-    /// cheaper than `loadAndAssemble` for questions about which pages belong together. Pages of a
-    /// recording group with a failed page are left out, as in `loadAndAssemble`.
+    /// cheaper than `loadAndAssemble` for questions about which pages belong together. A page that failed, or
+    /// whose file is gone, is left out on its own, as in `loadAndAssemble`; the rest of its burst stays.
     private func timestampSessions() -> [PendantSessionManifest] {
-        let records = ledger.records
-        let failed = Set(records.filter { $0.state == .failed }.map { GroupKey($0.identity) })
-        let usable = records.filter { !failed.contains(GroupKey($0.identity)) }
+        let usable = ledger.records.filter { record in
+            record.state != .failed && ((try? ledger.rawPageURL(for: record.identity)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+        }
         let timestamps = PendantPageIndex.timestamps(for: usable, ledger: ledger, parser: parser)
         let pages = usable.map {
             PendantSessionPage(identity: $0.identity, summary: FlashPageSummary(timestamp: timestamps[$0.identity], bootUptime: nil, chunks: []))

@@ -112,7 +112,7 @@ final class ConversationCuttingTests: XCTestCase {
         XCTAssertEqual(try pipeline.removePages(forEncounterKeys: ["encounter-unknown"]), 0)
     }
 
-    func testAFailedPageLeavesItsRecordingGroupUntouchedByRemoval() throws {
+    func testAFailedPageGoesWithTheRestOfItsBurstButNotWhileUsablePagesRemain() throws {
         let vault = try makeRoot()
         defer { try? FileManager.default.removeItem(at: vault) }
         let ledger = try PendantPageLedger(rootURL: vault)
@@ -122,9 +122,41 @@ final class ConversationCuttingTests: XCTestCase {
         _ = try ledger.ingest(opusPage(timestamp: 1_000, opus: packets[0]), for: a)
         _ = try ledger.ingest(opusPage(timestamp: 2_000, opus: packets[1]), for: b)
         try ledger.markFailed(b, reason: "corrupt")
-        // Same rule as the full load: a group with a failed page is quarantined, so nothing is removed.
-        XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger).removePages(forEncounterKeys: [a.stableKey]), 0)
-        XCTAssertEqual(ledger.records.count, 2)
+        // The failed page belongs to no encounter; once the usable page of its burst is removed it goes too.
+        XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger).removePages(forEncounterKeys: [a.stableKey]), 2)
+        XCTAssertTrue(ledger.records.isEmpty)
+    }
+
+    func testOneBadPageCostsOnlyItselfAndIsCountedAsLost() throws {
+        let vault = try makeRoot(), exports = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: vault); try? FileManager.default.removeItem(at: exports) }
+        let ledger = try PendantPageLedger(rootURL: vault)
+        let packets = try encodedPackets(frameSizes: [320, 320, 320, 320])
+        func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: n, pageIndex: n) }
+        for n in 0..<4 { _ = try ledger.ingest(opusPage(timestamp: UInt64(1_000 + n * 20), opus: packets[n]), for: id(n)) }
+        try ledger.markFailed(id(2), reason: "corrupt")
+
+        let report = try PendantVaultSessionPipeline(ledger: ledger).exportToLibrary(wavRootURL: exports)
+        let session = try XCTUnwrap(report.exportedSessions.first)
+        XCTAssertEqual(report.exportedSessions.count, 1)
+        XCTAssertEqual(session.lostPages, 1)
+        XCTAssertEqual(session.pageOffsets.count, 3, "the three good pages of the burst are kept")
+        XCTAssertEqual(session.export.manifest.wavByteCount, 44 + 3 * 320 * 2)
+    }
+
+    func testAFailedPageStaysWhileAnotherEncounterStillUsesItsBurst() throws {
+        let vault = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let ledger = try PendantPageLedger(rootURL: vault)
+        let packets = try encodedPackets(frameSizes: [320, 320, 320])
+        func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: n, pageIndex: n) }
+        // One burst, two encounters (a big gap in the middle), and a failed page in the middle of the second.
+        _ = try ledger.ingest(opusPage(timestamp: 1_000, opus: packets[0]), for: id(0))
+        _ = try ledger.ingest(opusPage(timestamp: 900_000, opus: packets[1]), for: id(1))
+        _ = try ledger.ingest(opusPage(timestamp: 900_100, opus: packets[2]), for: id(2))
+        try ledger.markFailed(id(2), reason: "corrupt")
+        XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger).removePages(forEncounterKeys: [id(0).stableKey]), 1)
+        XCTAssertEqual(ledger.records.map(\.identity.sequence).sorted(), [1, 2], "page 1 is still usable, so the failed page 2 stays")
     }
 
     private func page(_ sequence: Int, timestamp: UInt64) -> PendantSessionPage {

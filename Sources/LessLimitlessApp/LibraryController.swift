@@ -297,6 +297,13 @@ final class LibraryController: ObservableObject {
                 if existing.mediaRelativePath == nil { continue }
                 let grew = existing.mediaRelativePath != relative
                 guard grew || existing.pendantEncounterKey == nil || (existing.clockAnchors.isEmpty && !anchors.isEmpty) else { continue }
+                // Pages that can no longer be read (a changed or missing file) make the new export shorter than the
+                // one the recording has. The old audio still holds them, so keep it rather than lose them.
+                if grew, session.lostPages > 0, !existing.clockAnchors.isEmpty, anchors.count < existing.clockAnchors.count {
+                    errorMessage = "\(session.lostPages) page(s) of a recording could not be read, so its audio was left as it was."
+                    removeSupersededExport(relative, keeping: known)
+                    continue
+                }
                 do {
                     let updated = try await store.update(id: existing.id) { latest in
                         latest.pendantEncounterKey = session.encounterKey

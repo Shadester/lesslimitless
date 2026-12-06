@@ -36,6 +36,18 @@ final class DecodedSessionExporterReuseTests: XCTestCase {
         XCTAssertEqual(Set(units.map(\.key)).count, 3)
     }
 
+    func testALostPageStartsANewUnitSoTheDecoderDoesNotRunOnAcrossTheHole() throws {
+        let a = try packets(count: 1, seed: 1)
+        func page(_ sequence: Int, _ packet: Data) -> PendantSessionPageContribution {
+            PendantSessionPageContribution(
+                identity: PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: sequence, pageIndex: sequence),
+                timestamp: UInt64(1_000 + sequence), encodedOpusBytes: [packet]
+            )
+        }
+        let session = PendantSessionManifest(index: 0, contributions: [page(0, a[0]), page(1, a[0]), page(3, a[0]), page(4, a[0])], openingBoundary: nil, closingBoundary: nil)
+        XCTAssertEqual(try DecodedSessionExporter.units(of: session).map(\.packets.count), [2, 2], "page 2 is missing")
+    }
+
     func testAGrownEncounterDecodesOnlyItsNewBurstAndACutOrMergeDecodesNothing() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -110,12 +122,16 @@ final class DecodedSessionExporterReuseTests: XCTestCase {
     }
 
     private func makeSession(_ bursts: [(session: String, packets: [Data])]) -> PendantSessionManifest {
-        let contributions = bursts.enumerated().flatMap { index, burst in
-            burst.packets.enumerated().map { page, packet in
-                PendantSessionPageContribution(
-                    identity: PendantPageIdentity(deviceID: "d", sessionID: burst.session, runID: "r", sequence: index * 100 + page, pageIndex: index * 100 + page),
+        var next: [String: Int] = [:] // pages of one session count up by one
+        var contributions: [PendantSessionPageContribution] = []
+        for (index, burst) in bursts.enumerated() {
+            for (page, packet) in burst.packets.enumerated() {
+                let sequence = next[burst.session, default: 0]
+                next[burst.session] = sequence + 1
+                contributions.append(PendantSessionPageContribution(
+                    identity: PendantPageIdentity(deviceID: "d", sessionID: burst.session, runID: "r", sequence: sequence, pageIndex: sequence),
                     timestamp: UInt64(1_800_000_000_000 + index * 60_000 + page * 1_500), encodedOpusBytes: [packet]
-                )
+                ))
             }
         }
         return PendantSessionManifest(index: 0, contributions: contributions, openingBoundary: nil, closingBoundary: nil)

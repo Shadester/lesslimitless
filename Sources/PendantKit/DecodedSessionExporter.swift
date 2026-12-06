@@ -198,7 +198,9 @@ public final class DecodedSessionExporter {
         var groups: [[PendantSessionPageContribution]] = []
         for contribution in session.contributions where !contribution.encodedOpusBytes.isEmpty {
             let id = contribution.identity
-            if let last = groups.last?.last?.identity, last.deviceID == id.deviceID, last.sessionID == id.sessionID, last.runID == id.runID {
+            // Pages of a burst count up by one; a hole is a lost page, and the decoder starts over after it.
+            if let last = groups.last?.last?.identity, last.deviceID == id.deviceID, last.sessionID == id.sessionID, last.runID == id.runID,
+               id.sequence == last.sequence + 1 {
                 groups[groups.count - 1].append(contribution)
             } else {
                 groups.append([contribution])
