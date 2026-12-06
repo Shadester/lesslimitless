@@ -506,6 +506,22 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Removes transcript lines for good (and their English versions). The audio is not touched, and a summary
+    /// already written stays until it is generated again.
+    func deleteSegments(_ segmentIDs: Set<UUID>, in id: UUID) async {
+        guard let store else { return }
+        do {
+            try await store.update(id: id) { latest in
+                latest.transcriptSegments.removeAll { segmentIDs.contains($0.id) }
+                latest.englishSegments.removeAll { segmentIDs.contains($0.id) }
+                latest.hiddenSegmentIDs.subtract(segmentIDs)
+            }
+            await reload()
+        } catch {
+            errorMessage = "Could not delete the lines"
+        }
+    }
+
     /// Names a diarized label ("Speaker 1") everywhere it shows. A blank name goes back to the label.
     func renameSpeaker(of id: UUID, label: String, to name: String) async {
         guard let store else { return }

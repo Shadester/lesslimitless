@@ -14,6 +14,10 @@ struct LibraryDetailView: View {
     @State private var showingSuggestions = false
     @State private var showEnglish = false
     @State private var showHidden = false
+    /// Transcript lines ticked for hiding or deleting, the last one ticked (for Shift-click ranges), and a delete waiting for confirmation.
+    @State private var selectedLines: Set<UUID> = []
+    @State private var lastTickedLine: UUID?
+    @State private var pendingDelete: Set<UUID> = []
     @State private var editingSummary = false
     @State private var summaryDraft = ""
     @State private var confirmingResummarize = false
@@ -146,6 +150,18 @@ struct LibraryDetailView: View {
         .sheet(isPresented: $showingSuggestions) {
             if let backend = settings.summaryBackend {
                 ConversationSuggestionsSheet(recording: draft, backend: backend) { runCuts($0) }
+            }
+        }
+        .confirmationDialog(
+            "Delete \(pendingDelete.count) line(s) from the transcript? The audio stays as it is. This can't be undone.",
+            isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete \(pendingDelete.count) Line(s)", role: .destructive) {
+                let ids = pendingDelete
+                pendingDelete = []
+                selectedLines.subtract(ids)
+                Task { await library.deleteSegments(ids, in: draft.id) }
             }
         }
         .confirmationDialog(
@@ -377,6 +393,19 @@ struct LibraryDetailView: View {
                 Toggle("Show \(draft.hiddenSegmentIDs.count) hidden", isOn: $showHidden).toggleStyle(.button).controlSize(.small)
             }
         }
+        if !selectedLines.isEmpty {
+            HStack {
+                Text("\(selectedLines.count) lines selected").foregroundStyle(.secondary)
+                Button("Hide") {
+                    let ids = selectedLines
+                    selectedLines = []
+                    Task { await library.setHidden(ids, true, in: draft.id) }
+                }
+                Button("Delete…", role: .destructive) { pendingDelete = selectedLines }
+                Button("Clear") { selectedLines = [] }
+            }
+            .controlSize(.small)
+        }
         if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
             Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
         }
@@ -384,13 +413,41 @@ struct LibraryDetailView: View {
             Text(transcriptEmptyState).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach((showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments)
-                    .filter { showHidden || !draft.hiddenSegmentIDs.contains($0.id) }) { segment in
+                ForEach(displayedSegments) { segment in
                     segmentRow(segment)
                 }
             }
         }
     }
+
+    /// The lines on screen: the original or English text, without hidden lines unless they are being shown.
+    private var displayedSegments: [TranscriptSegment] {
+        (showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments)
+            .filter { showHidden || !draft.hiddenSegmentIDs.contains($0.id) }
+    }
+
+    /// Ticks a line; with Shift held, ticks every shown line between it and the last one ticked.
+    private func tick(_ segment: TranscriptSegment) {
+        let shown = displayedSegments.map(\.id)
+        if NSEvent.modifierFlags.contains(.shift), let last = lastTickedLine,
+           let a = shown.firstIndex(of: last), let b = shown.firstIndex(of: segment.id) {
+            selectedLines.formUnion(shown[min(a, b)...max(a, b)])
+        } else if selectedLines.contains(segment.id) {
+            selectedLines.remove(segment.id)
+        } else {
+            selectedLines.insert(segment.id)
+        }
+        lastTickedLine = segment.id
+    }
+
+    /// Every line (shown or hidden) before or after `segment` in the transcript.
+    private func lines(_ side: LineSide, _ segment: TranscriptSegment) -> Set<UUID> {
+        let all = draft.transcriptSegments
+        guard let index = all.firstIndex(where: { $0.id == segment.id }) else { return [] }
+        return Set((side == .before ? all[..<index] : all[(index + 1)...]).map(\.id))
+    }
+
+    private enum LineSide { case before, after }
 
     /// "Swedish" for the original-language side of the transcript switch.
     private var originalLanguageName: String {
@@ -409,25 +466,42 @@ struct LibraryDetailView: View {
 
     private func segmentRow(_ segment: TranscriptSegment) -> some View {
         let isActive = playback.currentTime >= segment.startTime && playback.currentTime < segment.endTime
+        let ticked = selectedLines.contains(segment.id)
+        let hidden = draft.hiddenSegmentIDs.contains(segment.id)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Button { tick(segment) } label: {
+                Image(systemName: ticked ? "checkmark.circle.fill" : "circle").foregroundStyle(ticked ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Select this line. Shift-click selects everything from the last selected line.")
             Text(segment.startTime.formattedDuration)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
             Text("\(Text(segment.speaker.map { draft.speakerName($0) + ": " } ?? "").bold())\(segment.text)")
             Spacer(minLength: 0)
-            let hidden = draft.hiddenSegmentIDs.contains(segment.id)
-            Button { Task { await library.setHidden([segment.id], !hidden, in: draft.id) } } label: {
-                Image(systemName: hidden ? "eye" : "eye.slash")
+            Menu {
+                Button(hidden ? "Show Line" : "Hide Line", systemImage: hidden ? "eye" : "eye.slash") {
+                    Task { await library.setHidden([segment.id], !hidden, in: draft.id) }
+                }
+                Divider()
+                Button("Delete Line…", systemImage: "trash") { pendingDelete = [segment.id] }
+                Button("Delete All Lines Above…", systemImage: "arrow.up.to.line") { pendingDelete = lines(.before, segment) }
+                    .disabled(lines(.before, segment).isEmpty)
+                Button("Delete All Lines Below…", systemImage: "arrow.down.to.line") { pendingDelete = lines(.after, segment) }
+                    .disabled(lines(.after, segment).isEmpty)
+            } label: {
+                Image(systemName: "ellipsis")
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help(hidden ? "Show this line again" : "Hide this line, for example background music")
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Hide or delete this line, or everything above or below it")
         }
-        .opacity(draft.hiddenSegmentIDs.contains(segment.id) ? 0.45 : 1)
+        .opacity(hidden ? 0.45 : 1)
         .textSelection(.enabled)
         .padding(6)
-        .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background(ticked ? Color.accentColor.opacity(0.25) : (isActive ? Color.accentColor.opacity(0.15) : .clear), in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .onTapGesture { playback.seek(to: segment.startTime) }
         .contextMenu {
