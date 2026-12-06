@@ -166,6 +166,11 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         generatedArtifacts.last(where: { $0.kind.hasPrefix("summary") })
     }
 
+    /// The most recent "write cleanly" text, if any.
+    public var latestCleanText: LibraryGeneratedArtifact? {
+        generatedArtifacts.last(where: { $0.kind.hasPrefix("clean text") })
+    }
+
     /// Summary text when one has been generated, else the opening of the transcript.
     /// Used by list rows to lead with what was said rather than recording metadata.
     public var semanticPreview: String? {

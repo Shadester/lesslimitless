@@ -22,6 +22,7 @@ struct LibraryDetailView: View {
     @State private var summaryDraft = ""
     @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
+    @State private var confirmingClean = false
     @State private var cutNotice: String?
     @StateObject private var playback = LibraryPlaybackController()
 
@@ -56,6 +57,7 @@ struct LibraryDetailView: View {
                 if let activity { activityBanner(activity) }
                 if !speakerLabels.isEmpty { speakersCard }
                 if let summary = draft.latestSummary { summaryCard(summary) }
+                if let clean = draft.latestCleanText { cleanTextCard(clean) }
                 notesCard
                 if !draft.decisions.isEmpty { listCard("Decisions", draft.decisions) }
                 if !draft.actionItems.isEmpty { actionItemsCard }
@@ -107,6 +109,8 @@ struct LibraryDetailView: View {
                             .disabled(cutBlocker != nil || neighbors.next == nil || isWorking)
                     }
                     Section("Language") {
+                        Button("Write Cleanly…") { confirmingClean = true }
+                            .disabled(draft.visibleSegments.isEmpty || settings.summaryBackend == nil || isWorking)
                         Button("Translate to English…") { confirmingTranslate = true }
                             .disabled(draft.transcriptSegments.isEmpty || !draft.englishSegments.isEmpty || draft.language == "en"
                                       || settings.summaryBackend == nil || isWorking)
@@ -136,6 +140,16 @@ struct LibraryDetailView: View {
             titleVisibility: .visible
         ) {
             Button("Summarize Again", role: .destructive) { runSummary() }
+        }
+        .confirmationDialog(
+            "Write the transcript out as clean, readable text? It is added as its own card; the transcript stays as it is. \(settings.privacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.privacyStatus.text)).")",
+            isPresented: $confirmingClean,
+            titleVisibility: .visible
+        ) {
+            Button("Write Cleanly") {
+                guard let backend = settings.summaryBackend else { return }
+                Task { await library.writeCleanly(draft, backend: backend) }
+            }
         }
         .confirmationDialog(
             "Translate the transcript to English? It is added next to the original, which stays as it is. \(settings.privacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.privacyStatus.text)).")",
@@ -351,6 +365,27 @@ struct LibraryDetailView: View {
                 }
             }
             Text("Names show on every line from that speaker, and Summarize Again uses them. Hidden lines stay in the transcript but are left out of summaries and exports.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func cleanTextCard(_ clean: LibraryGeneratedArtifact) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Clean text").font(.headline)
+                Spacer()
+                Button("Copy", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(clean.text, forType: .string)
+                }
+                .buttonStyle(.borderless)
+                .labelStyle(.titleAndIcon)
+            }
+            Text(clean.text).textSelection(.enabled)
+            Text("Written \(clean.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(clean.kind.replacingOccurrences(of: "clean text · ", with: ""))")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding()

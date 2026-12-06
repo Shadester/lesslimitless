@@ -3,7 +3,7 @@ import Foundation
 /// Something the app is doing that takes a while, so the interface can say so: shown on the recording it
 /// concerns, and in the sidebar from any page.
 struct Activity: Identifiable, Equatable {
-    enum Kind { case transcribing, summarizing, translating, cutting, deleting, saving }
+    enum Kind { case transcribing, summarizing, translating, cleaning, cutting, deleting, saving }
 
     let id = UUID()
     let kind: Kind
@@ -23,6 +23,7 @@ struct Activity: Identifiable, Equatable {
         case .transcribing: base = "Transcribing"
         case .summarizing: base = "Summarizing"
         case .translating: base = "Translating to English"
+        case .cleaning: base = "Writing cleanly"
         case .cutting: base = "Cutting the recording"
         case .deleting: base = "Deleting"
         case .saving: base = "Saving the recording"

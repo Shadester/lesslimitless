@@ -10,6 +10,7 @@ public extension LibraryRecording {
         if !tags.isEmpty { meta.append(tags.map { "#\($0.replacingOccurrences(of: " ", with: "-"))" }.joined(separator: " ")) }
         lines += [meta.joined(separator: " · "), ""]
         if let summary = latestSummary { lines += ["## Summary", "", summary.text, ""] }
+        if let clean = latestCleanText { lines += ["## Clean text", "", clean.text, ""] }
         if !decisions.isEmpty { lines += ["## Decisions", ""] + decisions.map { "- \($0)" } + [""] }
         if !actionItems.isEmpty {
             lines += ["## Action items", ""]

@@ -493,6 +493,32 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Writes the transcript out as clean, readable text with the summary provider and keeps it as a "clean text"
+    /// artifact next to the summary. The transcript is not changed. Sends the transcript text to that provider.
+    func writeCleanly(_ recording: LibraryRecording, backend: any SummaryBackend) async {
+        guard let store, !recording.visibleSegments.isEmpty else { return }
+        errorMessage = nil
+        let activity = begin(.cleaning, recording: recording.id)
+        defer { end(activity) }
+        let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames)
+        do {
+            let result = try await TranscriptCleaner(backend: backend).clean(
+                transcript: transcript, language: recording.language, notes: recording.notes
+            ) { done, total in self.setProgress(Double(done) / Double(total), for: activity) }
+            guard !result.text.isEmpty else { errorMessage = "Writing cleanly returned nothing"; return }
+            let artifact = LibraryGeneratedArtifact(kind: "clean text · \(result.disposition)", text: result.text)
+            try await store.update(id: recording.id) { latest in
+                latest.generatedArtifacts.removeAll { $0.kind.hasPrefix("clean text") }
+                latest.generatedArtifacts.append(artifact)
+            }
+            await reload()
+        } catch LocalLibraryStoreError.recordingNotFound {
+            await reload()
+        } catch {
+            errorMessage = "Writing cleanly failed"
+        }
+    }
+
     /// Hides or shows transcript lines. Hidden lines stay in the transcript but are left out of summaries and exports.
     func setHidden(_ segmentIDs: Set<UUID>, _ hidden: Bool, in id: UUID) async {
         guard let store else { return }

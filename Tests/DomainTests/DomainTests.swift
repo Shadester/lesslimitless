@@ -63,6 +63,19 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(decoded.hiddenSegmentIDs, [music.id])
     }
 
+    func testCleanTextIsFoundSeparatelyFromTheSummaryAndExported() {
+        let recording = LibraryRecording(
+            title: "T", source: .systemAudio,
+            generatedArtifacts: [
+                LibraryGeneratedArtifact(kind: "summary · test", text: "Kort."),
+                LibraryGeneratedArtifact(kind: "clean text · test", text: "Ren text.")
+            ]
+        )
+        XCTAssertEqual(recording.latestSummary?.text, "Kort.")
+        XCTAssertEqual(recording.latestCleanText?.text, "Ren text.")
+        XCTAssertTrue(recording.markdown().contains("## Clean text\n\nRen text."))
+    }
+
     func testStockSubtitleTextAndRepeatedSentencesAreDropped() {
         func line(_ text: String, _ t: Double) -> TranscriptSegment { TranscriptSegment(startTime: t, endTime: t + 2, text: text) }
         let lines = [
