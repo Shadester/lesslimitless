@@ -17,11 +17,23 @@ public struct PendantSessionPageContribution: Equatable, Sendable {
     public let identity: PendantPageIdentity
     public let timestamp: UInt64?
     public let encodedOpusBytes: [Data]
+    /// How many samples each packet decodes to, read from the packet headers (packets that are not valid Opus are left out).
+    public let sampleCounts: [Int]
 
     public init(identity: PendantPageIdentity, timestamp: UInt64?, encodedOpusBytes: [Data]) {
         self.identity = identity
         self.timestamp = timestamp
         self.encodedOpusBytes = encodedOpusBytes
+        self.sampleCounts = encodedOpusBytes.compactMap(OpusDecoder.sampleCount(of:))
+    }
+
+    /// A contribution known only from stored facts about the page, with no audio bytes: enough to place the page in
+    /// an encounter and in the audio, not to decode it.
+    init(identity: PendantPageIdentity, timestamp: UInt64?, sampleCounts: [Int]) {
+        self.identity = identity
+        self.timestamp = timestamp
+        self.encodedOpusBytes = []
+        self.sampleCounts = sampleCounts
     }
 }
 
@@ -163,28 +175,35 @@ public struct PendantSessionAssembler: Sendable {
                 openingBoundary = .recordingStarted(page.identity)
             }
 
-            var opus: [Data] = []
-            for item in audio {
-                if item.hasEncryptedCodecPayload {
-                    diagnostics.append(.encryptedAudioUnavailable(page.identity))
-                } else if let codecType = item.codecType, codecType != 1 {
-                    diagnostics.append(.unsupportedCodec(page.identity, codecType: codecType))
-                } else if let bytes = item.preferredEncodedAudio {
-                    // Real firmware leaves numFrames/codecType unset on ordinary audio
-                    // chunks; only treat an explicit non-1 value as invalid.
-                    guard item.numFrames == nil || item.numFrames == 1 else {
-                        diagnostics.append(.invalidOpusFrameCount(page.identity, numFrames: item.numFrames))
-                        continue
-                    }
-                    opus.append(bytes)
-                }
-            }
+            let opus = Self.keptPackets(in: page, diagnostics: &diagnostics)
             contributions.append(PendantSessionPageContribution(identity: page.identity, timestamp: page.summary.timestamp, encodedOpusBytes: opus))
             pendingClosing = hasStop ? .recordingStopped(page.identity) : pendingClosing
             previous = page
         }
         finish(pendingClosing)
         return PendantSessionAssembly(sessions: sessions, diagnostics: diagnostics)
+    }
+
+    /// The Opus packets of a page that the assembler keeps: not encrypted, codec 1, one frame each. One place decides
+    /// this, for full pages and for the stored facts about them.
+    static func keptPackets(in page: PendantSessionPage, diagnostics: inout [PendantSessionDiagnostic]) -> [Data] {
+        var opus: [Data] = []
+        for item in page.summary.chunks.compactMap(\.audioData) {
+            if item.hasEncryptedCodecPayload {
+                diagnostics.append(.encryptedAudioUnavailable(page.identity))
+            } else if let codecType = item.codecType, codecType != 1 {
+                diagnostics.append(.unsupportedCodec(page.identity, codecType: codecType))
+            } else if let bytes = item.preferredEncodedAudio {
+                // Real firmware leaves numFrames/codecType unset on ordinary audio
+                // chunks; only treat an explicit non-1 value as invalid.
+                guard item.numFrames == nil || item.numFrames == 1 else {
+                    diagnostics.append(.invalidOpusFrameCount(page.identity, numFrames: item.numFrames))
+                    continue
+                }
+                opus.append(bytes)
+            }
+        }
+        return opus
     }
 
     /// Total order across a whole encounter, which may span many bursts (and thus

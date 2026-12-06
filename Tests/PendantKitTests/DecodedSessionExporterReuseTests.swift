@@ -101,6 +101,18 @@ final class DecodedSessionExporterReuseTests: XCTestCase {
         XCTAssertEqual(counter.calls, 3, "a unit of the wrong length is not trusted")
     }
 
+    func testAnExistingExportIsFoundWithoutReadingItsAudioAndATruncatedOneIsNot() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let exporter = try DecodedSessionExporter(rootURL: root)
+        XCTAssertNil(exporter.existingExport(sessionID: "enc1"))
+        let made = try exporter.export(makeSession([("s1", try packets(count: 3, seed: 1))]), sessionID: "enc1")
+        XCTAssertEqual(exporter.existingExport(sessionID: "enc1"), made)
+        XCTAssertNil(exporter.existingExport(sessionID: "../enc1"))
+        try Data(contentsOf: made.wavURL).prefix(100).write(to: made.wavURL)
+        XCTAssertNil(exporter.existingExport(sessionID: "enc1"), "the audio is shorter than its manifest says")
+    }
+
     func testABurstThatDecodesToTheWrongLengthFailsTheExport() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

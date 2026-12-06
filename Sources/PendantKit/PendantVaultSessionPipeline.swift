@@ -209,57 +209,172 @@ public struct PendantVaultSessionPipeline {
     }
 
     /// Decodes archives below the caller-owned root into playable WAV sessions, ready for library import.
+    ///
+    /// Encounters are worked out from what is known about each page (`PendantPageIndex`), so pages that were read
+    /// before are not read again. An encounter whose export already exists is reported as it is; the raw pages of the
+    /// others are read, checked and decoded.
     public func exportToLibrary(wavRootURL: URL, skippingEncounterKeys: Set<String> = []) throws -> PendantLibrarySyncReport {
-        let loaded = loadAndAssemble()
         let exporter = try DecodedSessionExporter(rootURL: wavRootURL)
-        var exported: [PendantLibraryExportedSession] = []
-        var skipped: [PendantSkippedEmptySession] = []
-        var failed: [PendantFailedExport] = []
-        var lostByBurst: [GroupKey: Int] = [:]
-        for failure in loaded.failures { lostByBurst[GroupKey(failure.identity), default: 0] += 1 }
-        for session in loaded.assembly.sessions {
-            // Encounters the user deleted must not be decoded again from pages the pendant re-sent.
-            if !skippingEncounterKeys.isDisjoint(with: Self.pageKeys(for: session)) { continue }
-            let archiveID = try Self.archiveID(for: session, ledger: ledger)
-            do {
-                let export = try exporter.export(session, sessionID: archiveID)
+        var report: PendantLibrarySyncReport?
+        // A page that looked fine from the index but cannot be read now is forgotten, and the encounters worked out again.
+        for _ in 0..<3 {
+            let load = metadataSessions()
+            var exported: [PendantLibraryExportedSession] = []
+            var skipped: [PendantSkippedEmptySession] = []
+            var failed: [PendantFailedExport] = []
+            var unreadable: [PendantVaultSessionPageFailure] = []
+            var lostByBurst: [GroupKey: Int] = [:]
+            for failure in load.failures { lostByBurst[GroupKey(failure.identity), default: 0] += 1 }
+
+            for session in load.sessions {
+                // Encounters the user deleted must not be decoded again from pages the pendant re-sent.
+                if !skippingEncounterKeys.isDisjoint(with: Self.pageKeys(for: session)) { continue }
+                let archiveID = try Self.archiveID(for: session, ledger: ledger)
                 let timestamps = session.contributions.compactMap(\.timestamp)
-                exported.append(PendantLibraryExportedSession(
-                    manifestIndex: session.index,
-                    archiveID: archiveID,
-                    encounterKey: Self.encounterKey(for: session),
-                    pageKeys: Self.pageKeys(for: session),
-                    export: export,
-                    earliestTimestampMilliseconds: timestamps.min(),
-                    latestTimestampMilliseconds: timestamps.max(),
-                    pageOffsets: Self.audioOffsets(of: session),
-                    lostPages: Set(session.contributions.map { GroupKey($0.identity) }).reduce(0) { $0 + (lostByBurst[$1] ?? 0) }
-                ))
-            } catch DecodedSessionExporterError.noPackets {
-                skipped.append(PendantSkippedEmptySession(manifestIndex: session.index, archiveID: archiveID))
-            } catch {
-                // One encounter failing to decode (corrupt packet, decoder limit) must
-                // not block every other encounter in the sync.
-                failed.append(PendantFailedExport(manifestIndex: session.index, archiveID: archiveID, reason: String(describing: error)))
+                let lost = Set(session.contributions.map { GroupKey($0.identity) }).reduce(0) { $0 + (lostByBurst[$1] ?? 0) }
+                func sessionReport(_ export: DecodedSessionExport) -> PendantLibraryExportedSession {
+                    PendantLibraryExportedSession(
+                        manifestIndex: session.index, archiveID: archiveID, encounterKey: Self.encounterKey(for: session),
+                        pageKeys: Self.pageKeys(for: session), export: export,
+                        earliestTimestampMilliseconds: timestamps.min(), latestTimestampMilliseconds: timestamps.max(),
+                        pageOffsets: Self.audioOffsets(of: session), lostPages: lost
+                    )
+                }
+                if let existing = exporter.existingExport(sessionID: archiveID) {
+                    exported.append(sessionReport(existing))
+                    continue
+                }
+                let full: PendantSessionManifest
+                do {
+                    full = try fullSession(from: session)
+                } catch let failure as PendantVaultSessionPageFailureError {
+                    unreadable.append(failure.failure)
+                    continue
+                }
+                do {
+                    exported.append(sessionReport(try exporter.export(full, sessionID: archiveID)))
+                } catch DecodedSessionExporterError.noPackets {
+                    skipped.append(PendantSkippedEmptySession(manifestIndex: session.index, archiveID: archiveID))
+                } catch {
+                    // One encounter failing to decode (corrupt packet, decoder limit) must
+                    // not block every other encounter in the sync.
+                    failed.append(PendantFailedExport(manifestIndex: session.index, archiveID: archiveID, reason: String(describing: error)))
+                }
+            }
+            report = PendantLibrarySyncReport(
+                loadedPageIdentities: load.sessions.flatMap { $0.contributions.map(\.identity) },
+                failedPages: load.failures + unreadable,
+                diagnostics: load.diagnostics,
+                exportedSessions: exported,
+                skippedEmptySessions: skipped,
+                failedExports: failed
+            )
+            if unreadable.isEmpty { break }
+            PendantPageIndex.forget(unreadable.map(\.identity), ledger: ledger)
+        }
+        return report!
+    }
+
+    /// The pages of an encounter worked out from facts, read for real: each raw file is read, checked against the
+    /// ledger's hash and parsed, and its audio packets are taken. Fails with the page that cannot be used.
+    private func fullSession(from session: PendantSessionManifest) throws -> PendantSessionManifest {
+        PendantPageIndex.noteRawReads(session.contributions.count)
+        var contributions: [PendantSessionPageContribution] = []
+        for contribution in session.contributions {
+            let identity = contribution.identity
+            guard let record = ledger.record(for: identity), let rawPage = try? Data(contentsOf: ledger.rawPageURL(for: identity)) else {
+                throw PendantVaultSessionPageFailureError(failure: .rawPageUnavailable(identity))
+            }
+            let actual = PendantPageLedger.sha256Hex(rawPage)
+            guard actual == record.rawPageHash else {
+                throw PendantVaultSessionPageFailureError(failure: .rawPageHashMismatch(identity, expected: record.rawPageHash, actual: actual))
+            }
+            let page: PendantSessionPage
+            do { page = PendantSessionPage(identity: identity, summary: try parser.decode(rawPage)) } catch {
+                throw PendantVaultSessionPageFailureError(failure: .parseFailed(identity, reason: String(describing: error)))
+            }
+            var ignored: [PendantSessionDiagnostic] = []
+            contributions.append(PendantSessionPageContribution(
+                identity: identity, timestamp: page.summary.timestamp,
+                encodedOpusBytes: PendantSessionAssembler.keptPackets(in: page, diagnostics: &ignored)
+            ))
+        }
+        return PendantSessionManifest(index: session.index, contributions: contributions, openingBoundary: session.openingBoundary, closingBoundary: session.closingBoundary)
+    }
+
+    private struct PendantVaultSessionPageFailureError: Error { let failure: PendantVaultSessionPageFailure }
+
+    struct MetadataLoad {
+        let sessions: [PendantSessionManifest]
+        let failures: [PendantVaultSessionPageFailure]
+        let diagnostics: [PendantSessionDiagnostic]
+    }
+
+    /// The encounters, from what is known about each page. Pages the index has not seen are read once. A page that
+    /// failed, is gone, was changed or cannot be parsed is left out on its own, and reported.
+    func metadataSessions() -> MetadataLoad {
+        var failures: [PendantVaultSessionPageFailure] = []
+        var candidates: [PendantPageRecord] = []
+        for record in ledger.records {
+            if record.state == .failed {
+                var reason = "ledger record is failed"
+                if case .failed(let value) = record.verification { reason = value }
+                failures.append(.failedRecord(record.identity, reason: reason))
+            } else {
+                candidates.append(record)
             }
         }
-        return PendantLibrarySyncReport(
-            loadedPageIdentities: loaded.pages.map(\.identity),
-            failedPages: loaded.failures,
-            diagnostics: loaded.assembly.diagnostics,
-            exportedSessions: exported,
-            skippedEmptySessions: skipped,
-            failedExports: failed
+        let facts = PendantPageIndex.facts(for: candidates, ledger: ledger, parser: parser)
+        var pages: [PendantSessionPage] = []
+        for record in candidates {
+            let identity = record.identity
+            guard let known = facts[identity] else { failures.append(.rawPageUnavailable(identity)); continue }
+            if let problem = known.problem {
+                if problem.hasPrefix("hash:") {
+                    failures.append(.rawPageHashMismatch(identity, expected: record.rawPageHash, actual: String(problem.dropFirst(5))))
+                } else {
+                    failures.append(.parseFailed(identity, reason: String(problem.dropFirst(6))))
+                }
+                continue
+            }
+            // Stand-in packets, one per kept packet: enough for the assembler to group and order the pages.
+            var chunks = known.sampleCounts.enumerated().map { index, _ in
+                FlashPageChunk(timeOffset: nil, audioData: placeholderAudio(start: index == 0 && known.didStart, stop: index == 0 && known.didStop, packet: true))
+            }
+            if chunks.isEmpty && (known.didStart || known.didStop) {
+                chunks = [FlashPageChunk(timeOffset: nil, audioData: placeholderAudio(start: known.didStart, stop: known.didStop, packet: false))]
+            }
+            pages.append(PendantSessionPage(identity: identity, summary: FlashPageSummary(timestamp: known.timestamp, bootUptime: known.bootUptime, chunks: chunks)))
+        }
+        let assembly = assembler.assemble(pages)
+        let counts = Dictionary(uniqueKeysWithValues: facts.map { ($0.key, $0.value.sampleCounts) })
+        let sessions = assembly.sessions.map { session in
+            PendantSessionManifest(
+                index: session.index,
+                contributions: session.contributions.map { PendantSessionPageContribution(identity: $0.identity, timestamp: $0.timestamp, sampleCounts: counts[$0.identity] ?? []) },
+                openingBoundary: session.openingBoundary,
+                closingBoundary: session.closingBoundary
+            )
+        }
+        return MetadataLoad(sessions: sessions, failures: failures, diagnostics: assembly.diagnostics)
+    }
+
+    private func placeholderAudio(start: Bool, stop: Bool, packet: Bool) -> FlashPageAudio {
+        FlashPageAudio(
+            pcmOmni: nil, pcmDirectional: nil, pcmBeamforming: nil,
+            codecBeamforming: packet ? Data([0]) : nil, codecManualBeamforming: nil, pcmManualBeamforming: nil,
+            didStartRecording: start ? true : nil, didStopRecording: stop ? true : nil, codecType: 1, numFrames: nil,
+            degreeArrival: nil, hasEncryptedCodecPayload: false
         )
     }
 
-    private struct LoadedPages {
+    struct LoadedPages {
         let pages: [PendantSessionPage]
         let failures: [PendantVaultSessionPageFailure]
         let assembly: PendantSessionAssembly
     }
 
-    private func loadAndAssemble() -> LoadedPages {
+    func loadAndAssemble() -> LoadedPages {
         var loaded: [PendantSessionPage] = []
         var failures: [PendantVaultSessionPageFailure] = []
 
@@ -342,19 +457,9 @@ public struct PendantVaultSessionPipeline {
         return try ledger.remove(identities + leftovers)
     }
 
-    /// The encounters as the assembler cuts them, built from page timestamps alone (no audio). Much
-    /// cheaper than `loadAndAssemble` for questions about which pages belong together. A page that failed, or
-    /// whose file is gone, is left out on its own, as in `loadAndAssemble`; the rest of its burst stays.
-    private func timestampSessions() -> [PendantSessionManifest] {
-        let usable = ledger.records.filter { record in
-            record.state != .failed && ((try? ledger.rawPageURL(for: record.identity)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
-        }
-        let timestamps = PendantPageIndex.timestamps(for: usable, ledger: ledger, parser: parser)
-        let pages = usable.map {
-            PendantSessionPage(identity: $0.identity, summary: FlashPageSummary(timestamp: timestamps[$0.identity], bootUptime: nil, chunks: []))
-        }
-        return assembler.assemble(pages).sessions
-    }
+    /// The encounters as the assembler cuts them, from what is known about each page. A page that failed, whose
+    /// file is gone or that cannot be read is left out on its own; the rest of its burst stays.
+    private func timestampSessions() -> [PendantSessionManifest] { metadataSessions().sessions }
 
     /// The key of the first page of the encounter that `key` belongs to, as the assembler cuts it now.
     /// A join is stored against this page, because it is the one that follows the cut.
@@ -366,20 +471,20 @@ public struct PendantVaultSessionPipeline {
     /// its pages' Opus packets joined end to end, so an offset is the sum of the packet lengths before it.
     /// Pages with no audio are left out.
     public func pageAudioOffsets(forEncounterKey key: String) -> [PendantPageAudioOffset] {
-        guard let session = loadAndAssemble().assembly.sessions.first(where: { Self.pageKeys(for: $0).contains(key) }) else { return [] }
+        guard let session = metadataSessions().sessions.first(where: { Self.pageKeys(for: $0).contains(key) }) else { return [] }
         return Self.audioOffsets(of: session)
     }
 
     /// Every encounter in the vault with its page keys and its pages' audio offsets, from one load of the vault.
     public func allEncounterPageOffsets() -> [(pageKeys: Set<String>, offsets: [PendantPageAudioOffset])] {
-        loadAndAssemble().assembly.sessions.map { (Self.pageKeys(for: $0), Self.audioOffsets(of: $0)) }
+        metadataSessions().sessions.map { (Self.pageKeys(for: $0), Self.audioOffsets(of: $0)) }
     }
 
     static func audioOffsets(of session: PendantSessionManifest) -> [PendantPageAudioOffset] {
         var samples = 0
         var offsets: [PendantPageAudioOffset] = []
         for contribution in session.contributions {
-            let counts = contribution.encodedOpusBytes.compactMap(OpusDecoder.sampleCount(of:))
+            let counts = contribution.sampleCounts
             guard !counts.isEmpty else { continue }
             offsets.append(PendantPageAudioOffset(
                 pageKey: Self.pageKey(for: contribution.identity),

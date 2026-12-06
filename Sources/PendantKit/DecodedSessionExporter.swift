@@ -157,6 +157,20 @@ public final class DecodedSessionExporter {
         )
     }
 
+    /// The export of this session if one exists and looks whole (its manifest is readable and the audio has the
+    /// recorded length). Cheap: the audio is not read, so it can be asked for every recording on every sync.
+    public func existingExport(sessionID: String) -> DecodedSessionExport? {
+        guard (try? validate(sessionID: sessionID)) != nil else { return nil }
+        let directory = rootURL.appendingPathComponent("\(sessionID).wav.export", isDirectory: true)
+        let wavURL = directory.appendingPathComponent("audio.wav"), manifestURL = directory.appendingPathComponent("manifest.json")
+        guard (try? validateDirectory(directory)) != nil, (try? rejectSymbolicLink(at: wavURL)) != nil, (try? rejectSymbolicLink(at: manifestURL)) != nil,
+              let manifest = try? JSONDecoder().decode(DecodedSessionExportManifest.self, from: Data(contentsOf: manifestURL)),
+              manifest.sessionID == sessionID,
+              let size = (try? FileManager.default.attributesOfItem(atPath: wavURL.path))?[.size] as? NSNumber, size.intValue == manifest.wavByteCount
+        else { return nil }
+        return DecodedSessionExport(wavURL: wavURL, manifestURL: manifestURL, manifest: manifest)
+    }
+
     @discardableResult
     public func write(session: PendantSessionManifest, sessionID: String) throws -> DecodedSessionExport {
         try export(session, sessionID: sessionID)
