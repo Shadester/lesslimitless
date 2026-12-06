@@ -206,6 +206,8 @@ public struct CLISummaryBackend: SummaryBackend {
     "decisions":{"type":"array","items":{"type":"string"}},
     "actionItems":{"type":"array","items":{"type":"object","required":["text"],"properties":{"text":{"type":"string"},"owner":{"type":["string","null"]},"due":{"type":["string","null"]}}}},
     "openQuestions":{"type":"array","items":{"type":"string"}},
+    "notesLabel":{"type":"string"},
+    "notes":{"type":"array","items":{"type":"string"}},
     "speakers":{"type":"object","additionalProperties":{"type":"string"}}
     }}
     """
