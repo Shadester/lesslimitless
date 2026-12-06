@@ -39,6 +39,7 @@ final class PendantSyncCoordinator: ObservableObject {
         includePageCounts: Bool, automatic: Bool, note: String
     ) async {
         phase = .importing
+        defer { Task { await client.refreshStoredPageCount() } }
         let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant", encounterGapMilliseconds: settings.encounterGapMilliseconds)
         if let error = library.errorMessage {
             statusText = error
