@@ -110,6 +110,21 @@ public final class PendantPageLedger {
         try self.init(rootURL: root)
     }
 
+    private static let sharedLock = NSLock()
+    private static var sharedLedgers: [URL: PendantPageLedger] = [:]
+
+    /// The one ledger of a vault folder, for everything in the app to use. Each ledger saves its own in-memory
+    /// copy, so two of them on one folder overwrite each other: a page the pendant client had just stored could vanish
+    /// when a deletion saved an older copy, and a deleted page could come back. Tests may still build their own.
+    public static func shared(rootURL: URL) throws -> PendantPageLedger {
+        let key = rootURL.standardizedFileURL
+        sharedLock.lock(); defer { sharedLock.unlock() }
+        if let existing = sharedLedgers[key] { return existing }
+        let ledger = try PendantPageLedger(rootURL: key)
+        sharedLedgers[key] = ledger
+        return ledger
+    }
+
     /// The vault folder this ledger lives in.
     public var rootDirectory: URL { rootURL }
 

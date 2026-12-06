@@ -19,7 +19,7 @@ public actor PendantPageIngestor {
     private let parser: FlashPageParser
 
     public init(rootURL: URL, parser: FlashPageParser? = nil) throws {
-        self.ledger = try PendantPageLedger(rootURL: rootURL)
+        self.ledger = try PendantPageLedger.shared(rootURL: rootURL)
         self.parser = try parser ?? FlashPageParser()
     }
 

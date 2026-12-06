@@ -3,6 +3,22 @@ import XCTest
 @testable import PendantKit
 
 final class PendantPageLedgerTests: XCTestCase {
+    func testOneLedgerPerFolderSoADeletionCannotUndoAStoredPageOrBringBackADeletedOne() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("shared-ledger-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try PendantPageLedger.shared(rootURL: root)
+        let pipeline = try PendantPageLedger.shared(rootURL: root.appendingPathComponent(".", isDirectory: true))
+        XCTAssertTrue(client === pipeline, "the same folder gives the same ledger, however the path is spelled")
+
+        func identity(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: n, pageIndex: n) }
+        try client.ingest(Data("one".utf8), for: identity(1))
+        try client.ingest(Data("two".utf8), for: identity(2))
+        try pipeline.remove([identity(1)])                       // the user deletes a recording while a sync runs
+        try client.ingest(Data("three".utf8), for: identity(3)) // the sync stores one more page
+        let onDisk = try PendantPageLedger(rootURL: root).records.map(\.identity).sorted { $0.sequence < $1.sequence }
+        XCTAssertEqual(onDisk, [identity(2), identity(3)], "the deleted page stays deleted and the new page is kept")
+    }
+
     func testIngestPersistsRawPageAndReloadsLedger() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

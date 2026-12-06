@@ -173,7 +173,7 @@ public struct PendantVaultSessionPipeline {
     }
 
     public init(vaultRootURL: URL, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler()) throws {
-        self.init(ledger: try PendantPageLedger(rootURL: vaultRootURL), parser: parser, assembler: assembler)
+        self.init(ledger: try PendantPageLedger.shared(rootURL: vaultRootURL), parser: parser, assembler: assembler)
     }
 
     public init(vaultRootURL: URL, assembler: PendantSessionAssembler = PendantSessionAssembler()) throws {
