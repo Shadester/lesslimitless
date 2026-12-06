@@ -20,19 +20,23 @@ final class PendantSyncCoordinator: ObservableObject {
         statusText = nil
         phase = .reading
         await client.readStoredPagesUntilIdle()
-        if settings.freePendantStorageAfterSync { client.freeSyncedPages() }
-        await importToLibrary(client: client, library: library, settings: settings, includePageCounts: true, automatic: automatic)
+        var freeNote = ""
+        if settings.freePendantStorageAfterSync {
+            let freed = client.freeSyncedPages()
+            freeNote = freed > 0 ? " Freed \(freed) pages on the pendant." : " Nothing freed on the pendant: \(client.lastFreeSkipReason ?? "unknown reason")."
+        }
+        await importToLibrary(client: client, library: library, settings: settings, includePageCounts: true, automatic: automatic, note: freeNote)
     }
 
     /// Decode the vault's pages into the library without reading from the pendant first.
     func importOnly(client: PendantClient, library: LibraryController, settings: AppSettingsController) async {
         guard phase == nil else { return }
-        await importToLibrary(client: client, library: library, settings: settings, includePageCounts: false, automatic: false)
+        await importToLibrary(client: client, library: library, settings: settings, includePageCounts: false, automatic: false, note: "")
     }
 
     private func importToLibrary(
         client: PendantClient, library: LibraryController, settings: AppSettingsController,
-        includePageCounts: Bool, automatic: Bool
+        includePageCounts: Bool, automatic: Bool, note: String
     ) async {
         phase = .importing
         let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant", encounterGapMilliseconds: settings.encounterGapMilliseconds)
@@ -41,7 +45,7 @@ final class PendantSyncCoordinator: ObservableObject {
         } else {
             let result = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
             let pages = includePageCounts && client.syncPagesReceived > 0 ? " Read \(client.syncPagesReceived) pages (\(client.syncPagesNew) new)." : ""
-            statusText = result + pages
+            statusText = result + pages + note
         }
         phase = nil
         if automatic, imported > 0, !NSApplication.shared.isActive {

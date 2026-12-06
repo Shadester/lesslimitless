@@ -9,13 +9,16 @@ struct StoredPageAckTracker {
     private(set) var ackIndex: UInt64?
     private(set) var storedCount = 0
     private var blocked = false
+    /// Why nothing can be freed, when something went wrong; for the sync status line.
+    private(set) var blockReason: String?
 
     /// A page was durably stored. `index` is the pendant's flash page index.
     mutating func recordStored(index: UInt64?) {
         guard !blocked else { return }
-        guard let index else { recordFailure(); return }
+        guard let index else { recordFailure(reason: "a page had no index"); return }
         if let ackIndex, index <= ackIndex {
             blocked = true
+            blockReason = "a page arrived out of order (index \(index) after \(ackIndex))"
             self.ackIndex = nil
             storedCount = 0
             return
@@ -26,7 +29,8 @@ struct StoredPageAckTracker {
 
     /// A page could not be stored (or had no usable index). Everything before it
     /// stays eligible, nothing after it does.
-    mutating func recordFailure() {
+    mutating func recordFailure(reason: String = "a page could not be stored") {
+        if !blocked { blockReason = reason }
         blocked = true
     }
 }

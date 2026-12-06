@@ -46,6 +46,8 @@ public final class PendantClient: NSObject, ObservableObject {
     @Published public private(set) var syncPagesReceived = 0
     @Published public private(set) var syncPagesNew = 0
     /// How many pages the last `freeSyncedPages` told the pendant to delete, and when.
+    /// Why the last `freeSyncedPages` freed nothing, if it did not.
+    @Published public private(set) var lastFreeSkipReason: String?
     @Published public private(set) var lastFreed: (count: Int, at: Date)?
     @Published public private(set) var pageVaultError: String?
     private var pageStoreFailureCount = 0
@@ -240,15 +242,18 @@ public final class PendantClient: NSObject, ObservableObject {
     @discardableResult
     public func freeSyncedPages() -> Int {
         guard let index = ackTracker.ackIndex, index <= UInt64(UInt32.max), ackTracker.storedCount > 0 else {
-            lastEvent = "Nothing was safe to free on the pendant"
+            lastFreeSkipReason = ackTracker.blockReason ?? (ackTracker.storedCount == 0 ? "no pages were received" : "no usable page index")
+            lastEvent = "Nothing was safe to free on the pendant: \(lastFreeSkipReason ?? "")"
             return 0
         }
         // The pages are on disk; make the list that names them durable too before the pendant forgets them.
         do { try pageIngestor?.flush() } catch {
+            lastFreeSkipReason = "the list of stored pages could not be saved"
             lastEvent = "Could not save the list of stored pages, so nothing was freed on the pendant"
             return 0
         }
         let count = ackTracker.storedCount
+        lastFreeSkipReason = nil
         send(.deleteFlashPages(olderThanOrEqualToIndex: UInt32(index)))
         requestDeviceStatus()   // so the storage line shows the result
         ackTracker = StoredPageAckTracker()
