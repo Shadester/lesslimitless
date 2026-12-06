@@ -53,7 +53,7 @@ final class PendantSyncCoordinator: ObservableObject {
         if automatic, imported > 0, !NSApplication.shared.isActive {
             notify("Pendant synced", body: "\(imported) new recording(s) added to your library.")
         }
-        await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+        await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
     }
 
     /// Only used for background syncs, so the permission prompt appears the first time one finds something.

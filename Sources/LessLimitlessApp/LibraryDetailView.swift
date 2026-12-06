@@ -153,7 +153,7 @@ struct LibraryDetailView: View {
                 // appear when one is missing (it failed, or there was no model or provider yet).
                 if needsTranscript {
                     Button("Transcribe") { transcribe() }
-                        .disabled(settings.transcriptionJobTemplate == nil || isWorking)
+                        .disabled(settings.transcriptionChoice == nil || isWorking)
                 }
                 if needsSummary {
                     Button("Summarize") { summarize() }
@@ -189,7 +189,7 @@ struct LibraryDetailView: View {
                     }
                     Section("Redo") {
                         Button("Transcribe Again") { transcribe() }
-                            .disabled(settings.transcriptionJobTemplate == nil || draft.mediaRelativePath == nil || isWorking)
+                            .disabled(settings.transcriptionChoice == nil || draft.mediaRelativePath == nil || isWorking)
                         Button("Summarize Again") { summarize() }
                             .disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
                     }
@@ -716,7 +716,7 @@ struct LibraryDetailView: View {
     }
 
     private var menuActions: RecordingActions {
-        let canTranscribe = settings.transcriptionJobTemplate != nil && draft.mediaRelativePath != nil && !isWorking
+        let canTranscribe = settings.transcriptionChoice != nil && draft.mediaRelativePath != nil && !isWorking
         let canSummarize = settings.summaryBackend != nil && !draft.transcriptSegments.isEmpty && !isWorking
         return RecordingActions(
             transcribe: canTranscribe ? { transcribe() } : nil,
@@ -741,7 +741,7 @@ struct LibraryDetailView: View {
         Task {
             let done = await library.splitPendantRecording(
                 draft, at: requests, encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
             )
             cutNotice = done ? "Cut into separate conversations. The new ones are in the Library, in time order." : (library.errorMessage ?? "Could not cut this recording.")
         }
@@ -753,7 +753,7 @@ struct LibraryDetailView: View {
         Task {
             let done = await library.mergePendantRecordings(
                 ids: [draft.id, other.id], encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
             )
             guard done else { cutNotice = library.errorMessage ?? "Could not merge these recordings."; return }
             if isNext { cutNotice = "Merged with the next conversation." } else { dismiss() }
@@ -772,7 +772,7 @@ struct LibraryDetailView: View {
     }
 
     private func transcribe() {
-        guard let template = settings.transcriptionJobTemplate else { return }
+        guard let template = settings.transcriptionChoice else { return }
         Task { await library.transcribe(draft, job: template) }
     }
 

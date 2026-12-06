@@ -79,7 +79,7 @@ struct LibraryView: View {
             .task {
                 await library.reload()
                 await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
-                await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
             }
             .onChange(of: settings.whisperModelPath) { _, _ in retryAfterSetupChange() }
             .onChange(of: settings.whisperExecutablePath) { _, _ in retryAfterSetupChange() }
@@ -191,10 +191,10 @@ struct LibraryView: View {
 
     /// A model or whisper.cpp just became available: retry what failed for lack of it, and drain the queue.
     private func retryAfterSetupChange() {
-        guard settings.transcriptionJobTemplate != nil else { return }
+        guard settings.transcriptionChoice != nil else { return }
         Task {
             await library.retryFailedTranscriptions()
-            await library.processPendingTranscriptions(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+            await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
         }
     }
 
@@ -208,10 +208,10 @@ struct LibraryView: View {
         }
         if !picked.isEmpty {
             Button("Transcribe Again") {
-                guard let job = settings.transcriptionJobTemplate else { return }
+                guard let job = settings.transcriptionChoice else { return }
                 Task { for recording in picked where recording.mediaRelativePath != nil { await library.transcribe(recording, job: job) } }
             }
-            .disabled(settings.transcriptionJobTemplate == nil || picked.allSatisfy { $0.mediaRelativePath == nil })
+            .disabled(settings.transcriptionChoice == nil || picked.allSatisfy { $0.mediaRelativePath == nil })
             Button("Summarize Again") {
                 guard let backend = settings.summaryBackend else { return }
                 Task { for recording in picked where !recording.transcriptSegments.isEmpty { await library.generateSummary(recording, backend: backend) } }
@@ -226,7 +226,7 @@ struct LibraryView: View {
                     Task {
                         let merged = await library.mergePendantRecordings(
                             ids: ids, encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                            job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                            job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
                         )
                         if merged { selectedIDs.removeAll() } else { mergeError = library.errorMessage ?? "Could not merge these recordings." }
                     }
@@ -762,8 +762,32 @@ struct SettingsView: View {
     @EnvironmentObject private var library: LibraryController
     @State private var confirmingRetranscribeAll = false
 
+    private var onlineTranscriptionSettings: some View {
+        Group {
+            TextField("Model", text: $settings.onlineModel)
+            SecureField("ElevenLabs API key (Keychain)", text: $settings.onlineKeyDraft)
+            Button("Save API Key in Keychain") { settings.saveOnlineKey() }
+            Toggle(isOn: Binding(
+                get: { settings.onlineAudioAcknowledged },
+                set: { settings.onlineAudioAcknowledgedHost = $0 ? settings.onlineHost : "" }
+            )) {
+                Text("I understand that the audio of my recordings is uploaded to \(settings.onlineHost) for transcription and speaker detection.")
+            }
+            Text(settings.transcriptionChoice == nil
+                 ? "Online transcription is off until the key is saved and the box above is ticked. Nothing is uploaded before that."
+                 : "Online transcription is on. Recordings are uploaded when you transcribe them, and automatically after a sync. ElevenLabs lists $0.20 per hour of audio.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         Form {
+            Section("Transcription") {
+                Picker("Transcribe", selection: $settings.transcriptionMode) {
+                    ForEach(TranscriptionMode.allCases) { mode in Text(mode.title).tag(mode) }
+                }
+                if settings.transcriptionMode == .online { onlineTranscriptionSettings }
+            }
             Section("Local transcription") {
                 Picker("Spoken language", selection: $settings.transcriptionLanguage) {
                     ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
@@ -773,7 +797,7 @@ struct SettingsView: View {
                 WhisperModelPicker()
                 VStack(alignment: .leading, spacing: 6) {
                     Button("Re-transcribe All Recordings…") { confirmingRetranscribeAll = true }
-                        .disabled(settings.transcriptionJobTemplate == nil || library.transcribingID != nil)
+                        .disabled(settings.transcriptionChoice == nil || library.transcribingID != nil)
                     if let total = library.transcriptionQueueTotal {
                         ProgressView(value: Double(library.transcriptionQueueCompleted), total: Double(total)) {
                             Text("Transcribing \(min(library.transcriptionQueueCompleted + 1, total)) of \(total)")
@@ -841,13 +865,13 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("Settings")
         .confirmationDialog(
-            "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.",
+            "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.\(settings.transcriptionMode == .online ? " All their audio is uploaded to \(settings.onlineHost)." : "")",
             isPresented: $confirmingRetranscribeAll,
             titleVisibility: .visible
         ) {
             Button("Re-transcribe All", role: .destructive) {
                 Task {
-                    await library.retranscribeAll(job: settings.transcriptionJobTemplate, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                    await library.retranscribeAll(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
                 }
             }
         }

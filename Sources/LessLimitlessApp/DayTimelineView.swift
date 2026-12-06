@@ -272,7 +272,7 @@ struct DayTimelineView: View {
         Button("Open") { openedID = block.recording.id }
         if block.recording.processingState != .ready && block.recording.processingState != .processing {
             Button("Transcribe") { transcribe(block.recording) }
-                .disabled(settings.transcriptionJobTemplate == nil)
+                .disabled(settings.transcriptionChoice == nil)
         }
     }
 
@@ -282,7 +282,7 @@ struct DayTimelineView: View {
             let done = await library.cutRange(
                 of: recording, from: selection.start, to: selection.end, title: name,
                 encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                job: settings.transcriptionJobTemplate,
+                job: settings.transcriptionChoice,
                 summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
             )
             if done { self.selection = nil; title = "" }
@@ -290,7 +290,7 @@ struct DayTimelineView: View {
     }
 
     private func transcribe(_ recording: LibraryRecording) {
-        guard let job = settings.transcriptionJobTemplate else { return }
+        guard let job = settings.transcriptionChoice else { return }
         Task { await library.transcribe(recording, job: job) }
     }
 

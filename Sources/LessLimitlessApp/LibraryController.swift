@@ -420,7 +420,7 @@ final class LibraryController: ObservableObject {
 
     /// `incremental`: when the audio only grew at its end since the transcript was made, transcribe just the new
     /// part and keep the lines before it (with the user's edits and speaker names). "Transcribe Again" is not incremental.
-    func transcribe(_ recording: LibraryRecording, job: LocalTranscriptionJob, incremental: Bool = false) async {
+    func transcribe(_ recording: LibraryRecording, job choice: TranscriptionChoice, incremental: Bool = false) async {
         guard let store, let mediaURL = await mediaURL(for: recording), !mediaURL.hasDirectoryPath else {
             errorMessage = "Transcription requires a single local audio file"
             return
@@ -438,44 +438,14 @@ final class LibraryController: ObservableObject {
             return max(0, through - 10)
         }()
 
-        // "Auto" language: whisper's own guess uses only the first 30 seconds, and a recording that starts with
-        // noise or a few words gets called English and then written out as English. Listen across the whole
-        // recording instead, and tell whisper the answer.
-        var arguments = job.arguments.map { $0 == job.audioURL.path ? mediaURL.path : $0 }
-        if let tailStart {
-            // The language is known from the first transcript. whisper keeps its timestamps relative to the whole file.
-            if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
-               let language = recording.language { arguments[flag + 1] = language }
-            arguments += ["-ot", String(Int(tailStart * 1000))]
-        } else if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
-           let modelFlag = arguments.firstIndex(of: "-m"), arguments.indices.contains(modelFlag + 1) {
-            setStage("Detecting the language", for: activity)
-            let executable = job.executableURL, model = URL(fileURLWithPath: arguments[modelFlag + 1])
-            let code = await Task.detached(priority: .utility) { () -> String? in
-                let sample = FileManager.default.temporaryDirectory.appendingPathComponent("language-sample-\(UUID().uuidString).wav")
-                defer { try? FileManager.default.removeItem(at: sample) }
-                guard (try? WhisperLanguageDetector.writeSpeechSample(from: mediaURL, to: sample)) == true else { return nil }
-                return WhisperLanguageDetector.choose(from: try? WhisperLanguageDetector.detect(executableURL: executable, modelURL: model, sampleURL: sample))
-            }.value
-            if let code { arguments[flag + 1] = code }
-            setStage(nil, for: activity)
-        }
-        let configuredJob = LocalTranscriptionJob(
-            executableURL: job.executableURL,
-            audioURL: mediaURL,
-            arguments: arguments,
-            // A whole day of audio needs more than the usual limit: allow a quarter of its length, plus a margin.
-            timeout: max(job.timeout, (audioSeconds ?? 0) / 4 + 300),
-            maximumOutputBytes: job.maximumOutputBytes,
-            expectsTimestampedJSON: job.expectsTimestampedJSON
-        )
         do {
-            let relay = ProgressRelay(self, activity: activity)
-            let result = try await Task.detached(priority: .utility) {
-                let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
-                return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
-            }.value
-            let transcribed = (segments: result.segments, language: result.language)
+            let transcribed: (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?)
+            switch choice {
+            case .local(let job):
+                transcribed = try await transcribeLocally(job: job, mediaURL: mediaURL, recording: recording, tailStart: tailStart, audioSeconds: audioSeconds, activity: activity)
+            case .online(let backend):
+                transcribed = try await transcribeOnline(backend, mediaURL: mediaURL, recording: recording, tailStart: tailStart, activity: activity)
+            }
             // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
             // the transcript is kept without speakers rather than failing the recording.
             var segments = transcribed.segments
@@ -484,7 +454,9 @@ final class LibraryController: ObservableObject {
             if tailStart != nil { segments = segments.filter { $0.startTime >= (tailStart ?? 0) - 0.5 } }
             if !segments.isEmpty {
                 setStage("Telling speakers apart", for: activity)
-                if let spans = try? await SpeakerDiarizer.spans(in: mediaURL), !spans.isEmpty {
+                var found = transcribed.speakers
+                if found == nil { found = try? await SpeakerDiarizer.spans(in: mediaURL) }
+                if let spans = found, !spans.isEmpty {
                     segments = segments.droppingUnvoiced(spans)
                     segments = tailStart == nil ? segments.assigningSpeakers(spans) : segments.assigningSpeakers(spans, keeping: kept)
                 } else {
@@ -516,6 +488,65 @@ final class LibraryController: ObservableObject {
             }
             await reload()
         }
+    }
+
+    /// Runs whisper.cpp on this Mac, after finding the language of a recording set to "auto".
+    private func transcribeLocally(
+        job: LocalTranscriptionJob, mediaURL: URL, recording: LibraryRecording, tailStart: TimeInterval?,
+        audioSeconds: TimeInterval?, activity: UUID
+    ) async throws -> (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?) {
+        // "Auto" language: whisper's own guess uses only the first 30 seconds, and a recording that starts with
+        // noise or a few words gets called English and then written out as English. Listen across the whole
+        // recording instead, and tell whisper the answer.
+        var arguments = job.arguments.map { $0 == job.audioURL.path ? mediaURL.path : $0 }
+        if let tailStart {
+            // The language is known from the first transcript. whisper keeps its timestamps relative to the whole file.
+            if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
+               let language = recording.language { arguments[flag + 1] = language }
+            arguments += ["-ot", String(Int(tailStart * 1000))]
+        } else if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
+           let modelFlag = arguments.firstIndex(of: "-m"), arguments.indices.contains(modelFlag + 1) {
+            setStage("Detecting the language", for: activity)
+            let executable = job.executableURL, model = URL(fileURLWithPath: arguments[modelFlag + 1])
+            let code = await Task.detached(priority: .utility) { () -> String? in
+                let sample = FileManager.default.temporaryDirectory.appendingPathComponent("language-sample-\(UUID().uuidString).wav")
+                defer { try? FileManager.default.removeItem(at: sample) }
+                guard (try? WhisperLanguageDetector.writeSpeechSample(from: mediaURL, to: sample)) == true else { return nil }
+                return WhisperLanguageDetector.choose(from: try? WhisperLanguageDetector.detect(executableURL: executable, modelURL: model, sampleURL: sample))
+            }.value
+            if let code { arguments[flag + 1] = code }
+            setStage(nil, for: activity)
+        }
+        let configuredJob = LocalTranscriptionJob(
+            executableURL: job.executableURL,
+            audioURL: mediaURL,
+            arguments: arguments,
+            // A whole day of audio needs more than the usual limit: allow a quarter of its length, plus a margin.
+            timeout: max(job.timeout, (audioSeconds ?? 0) / 4 + 300),
+            maximumOutputBytes: job.maximumOutputBytes,
+            expectsTimestampedJSON: job.expectsTimestampedJSON
+        )
+        let relay = ProgressRelay(self, activity: activity)
+        let result = try await Task.detached(priority: .utility) {
+            let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
+            return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
+        }.value
+        return (result.segments, result.language, nil)
+    }
+
+    /// Sends the audio to an online service (the user agreed to that in Settings). The same clean-up of invented
+    /// text applies as for whisper.cpp output; speaker labels come with the answer when the service gives them.
+    private func transcribeOnline(
+        _ backend: any RemoteTranscriber, mediaURL: URL, recording: LibraryRecording, tailStart: TimeInterval?, activity: UUID
+    ) async throws -> (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?) {
+        setStage("Transcribing online", for: activity)
+        let relay = ProgressRelay(self, activity: activity)
+        let known = recording.language
+        let result = try await backend.transcribe(wav: mediaURL, from: tailStart ?? 0, language: known, progress: { relay.report($0) })
+        let language = result.language ?? known
+        let segments = result.segments.collapsingHallucinatedRepeats().droppingKnownHallucinations().droppingWrongScriptGibberish(language: language)
+        setStage(nil, for: activity)
+        return (segments, language, result.speakers)
     }
 
     /// Adds an English version of the transcript, translated by the summary provider. The original transcript is
@@ -706,7 +737,7 @@ final class LibraryController: ObservableObject {
         await reload()
     }
 
-    func processPendingTranscriptions(job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
+    func processPendingTranscriptions(job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue, !isCuttingConversations else { return }
         isProcessingQueue = true
         transcriptionQueueTotal = recordings.count { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription }
@@ -729,7 +760,7 @@ final class LibraryController: ObservableObject {
     /// model swap). Serial for the same reason as the queue above: one whisper
     /// process at a time. Blocked by the same `isProcessingQueue` flag so it
     /// can't run concurrently with the auto-transcribe queue.
-    func retranscribeAll(job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
+    func retranscribeAll(job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue else { return }
         isProcessingQueue = true
         let targets = recordings.filter { $0.mediaRelativePath != nil && !$0.skipTranscription }
@@ -855,7 +886,7 @@ extension LibraryController {
     /// transcript, which is then divided as usual). Needs no transcript.
     func cutRange(
         of recording: LibraryRecording, from start: Date, to end: Date, title: String?,
-        encounterGapMilliseconds: UInt64, job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?
+        encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         errorMessage = nil
         guard let url = await mediaURL(for: recording), let seconds = WAVInfo.seconds(of: url),
@@ -890,7 +921,7 @@ extension LibraryController {
         _ recording: LibraryRecording,
         at requests: [ConversationCutRequest],
         encounterGapMilliseconds: UInt64,
-        job: LocalTranscriptionJob?,
+        job: TranscriptionChoice?,
         summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         guard let store, !requests.isEmpty, !isCuttingConversations else { return false }
@@ -971,7 +1002,7 @@ extension LibraryController {
     func mergePendantRecordings(
         ids: Set<UUID>,
         encounterGapMilliseconds: UInt64,
-        job: LocalTranscriptionJob?,
+        job: TranscriptionChoice?,
         summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         guard let store, !isCuttingConversations else { return false }
@@ -1057,7 +1088,7 @@ extension LibraryController {
     }
 
     /// After a cut or merge: transcribe whatever has no transcript yet, and summarize the new parts.
-    private func finishCutting(ids: [UUID], job: LocalTranscriptionJob?, summaryBackend: (any SummaryBackend)?) async {
+    private func finishCutting(ids: [UUID], job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
         isCuttingConversations = false
         await processPendingTranscriptions(job: job, summaryBackend: summaryBackend)
         guard let summaryBackend else { return }

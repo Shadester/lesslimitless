@@ -19,6 +19,19 @@ enum SummaryProviderKind: String, CaseIterable, Identifiable {
     }
 }
 
+/// Where speech is turned into text.
+enum TranscriptionMode: String, CaseIterable, Identifiable {
+    case local, online
+    var id: Self { self }
+    var title: String { self == .local ? "On this Mac" : "Online (ElevenLabs)" }
+}
+
+/// How one transcription runs: whisper.cpp on this Mac, or an online service the user agreed to send audio to.
+enum TranscriptionChoice {
+    case local(LocalTranscriptionJob)
+    case online(any RemoteTranscriber)
+}
+
 @MainActor
 final class AppSettingsController: ObservableObject {
     @Published var whisperExecutablePath: String { didSet { defaults.set(whisperExecutablePath, forKey: Keys.whisperExecutable) } }
@@ -44,6 +57,11 @@ final class AppSettingsController: ObservableObject {
     @Published var claudeExecutablePath: String { didSet { defaults.set(claudeExecutablePath, forKey: Keys.claudeExecutable) } }
     @Published var codexExecutablePath: String { didSet { defaults.set(codexExecutablePath, forKey: Keys.codexExecutable) } }
     @Published var providerKeyDraft = ""
+    @Published var transcriptionMode: TranscriptionMode { didSet { defaults.set(transcriptionMode.rawValue, forKey: Keys.transcriptionMode) } }
+    @Published var onlineModel: String { didSet { defaults.set(onlineModel, forKey: Keys.onlineModel) } }
+    /// The host the user agreed to upload audio to. Online transcription stays off until this matches the service's host.
+    @Published var onlineAudioAcknowledgedHost: String { didSet { defaults.set(onlineAudioAcknowledgedHost, forKey: Keys.onlineAcknowledgedHost) } }
+    @Published var onlineKeyDraft = ""
     @Published private(set) var statusMessage: String?
     @Published private(set) var downloadingModel: WhisperModel?
     @Published private(set) var downloadProgress = 0.0
@@ -63,6 +81,10 @@ final class AppSettingsController: ObservableObject {
         static let summaryProviderKind = "LessLimitless.summaryProviderKind"
         static let claudeExecutable = "LessLimitless.claudeExecutable"
         static let codexExecutable = "LessLimitless.codexExecutable"
+        static let transcriptionMode = "LessLimitless.transcriptionMode"
+        static let onlineModel = "LessLimitless.onlineTranscriptionModel"
+        static let onlineAcknowledgedHost = "LessLimitless.onlineAudioAcknowledgedHost"
+        static let onlineKeyAccount = "elevenlabs-api-key"
         static let providerKeyAccount = "optional-llm-api-key"
         static let service = "app.lesslimitless"
     }
@@ -98,6 +120,10 @@ final class AppSettingsController: ObservableObject {
         let savedCodex = defaults.string(forKey: Keys.codexExecutable)
         codexExecutablePath = (savedCodex?.isEmpty == false ? savedCodex : nil) ?? Self.resolveExecutable("codex") ?? ""
         providerKeyDraft = Keychain.value(service: Keys.service, account: Keys.providerKeyAccount) ?? ""
+        transcriptionMode = defaults.string(forKey: Keys.transcriptionMode).flatMap(TranscriptionMode.init) ?? .local
+        onlineModel = defaults.string(forKey: Keys.onlineModel) ?? ElevenLabsTranscriber.defaultModel
+        onlineAudioAcknowledgedHost = defaults.string(forKey: Keys.onlineAcknowledgedHost) ?? ""
+        onlineKeyDraft = Keychain.value(service: Keys.service, account: Keys.onlineKeyAccount) ?? ""
         fillMissingCLIPath()
     }
 
@@ -133,6 +159,35 @@ final class AppSettingsController: ObservableObject {
             statusMessage = "Could not save provider key"
         }
     }
+
+    func saveOnlineKey() {
+        do {
+            try Keychain.save(onlineKeyDraft, service: Keys.service, account: Keys.onlineKeyAccount)
+            statusMessage = "Transcription key saved in Keychain"
+        } catch {
+            statusMessage = "Could not save the transcription key"
+        }
+    }
+
+    /// The host audio would be uploaded to when Online is chosen.
+    var onlineHost: String { ElevenLabsTranscriber.defaultEndpoint.host ?? "" }
+
+    /// The user has agreed to upload audio to the online service's host.
+    var onlineAudioAcknowledged: Bool { onlineAudioAcknowledgedHost == onlineHost }
+
+    /// What every Transcribe control uses; nil when the chosen way is not ready (no whisper model, or Online
+    /// without a key or without the user's agreement), so nothing can start, and nothing is uploaded unasked.
+    var transcriptionChoice: TranscriptionChoice? {
+        switch transcriptionMode {
+        case .local:
+            return transcriptionJobTemplate.map(TranscriptionChoice.local)
+        case .online:
+            let key = onlineKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard onlineAudioAcknowledged, !key.isEmpty, !onlineModel.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            return .online(ElevenLabsTranscriber(apiKey: key, model: onlineModel))
+        }
+    }
+
     var encounterGapMilliseconds: UInt64 { UInt64(encounterGapMinutes * 60_000) }
 
     var llmConfiguration: OptionalLLMConfiguration? {
@@ -159,9 +214,12 @@ final class AppSettingsController: ObservableObject {
     }
 
     /// What the sidebar footer says about where transcript text can go. Audio and
-    /// transcription never leave the Mac; only summaries can, and only to the
-    /// configured provider.
+    /// transcription stay on the Mac unless Online transcription is on; summaries
+    /// can only go to the configured provider.
     var privacyStatus: (text: String, symbol: String) {
+        if transcriptionMode == .online, onlineAudioAcknowledged {
+            return ("Audio sent to \(onlineHost)", "icloud.and.arrow.up")
+        }
         let local = (text: "Local only", symbol: "lock.fill")
         guard summaryBackend != nil else { return local }
         let destination: String

@@ -22,6 +22,7 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 - 🗓️ **Day timeline**: one zoomable lane from your first to your last recording of the day (⌘5).
 - ✂️ **Cut the day into conversations**: split at any transcript line, merge neighbours, or let your summary provider suggest where one ends. Cuts are exact (page by page) and undoable.
 - 🌍 **Any language**: whisper detects the spoken language across the whole recording.
+- ☁️ **Online transcription (optional)**: choose **Online** in Settings to send audio to ElevenLabs Scribe instead of running whisper on your Mac. It is much faster and returns speaker labels. It stays off until you save a key and agree to the upload.
 - ⏩ **Incremental transcription**: when a recording grows, only the new audio is transcribed.
 - 🧹 **Hallucination filters**: stock subtitle credits, repeated phrases, wrong-script gibberish and long unvoiced runs are dropped.
 - 🗣️ **Speakers**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Click a speaker at the top of the recording to rename them.
@@ -58,7 +59,8 @@ Only the raw pages are the source of truth. Exports, transcripts and summaries c
 
 - No Limitless API, account, telemetry, analytics or remote logging.
 - One destructive pendant command is used: freeing pages already stored locally, and only if you turn on "free pendant storage after a sync". Reset, Wi-Fi, backend and key commands are not exposed.
-- Transcription and speaker detection run on the Mac. Speaker models download once from Hugging Face on first use. No audio or text is sent.
+- By default, transcription and speaker detection run on the Mac. Speaker models download once from Hugging Face on first use. No audio or text is sent.
+- If you turn on **Online** transcription, the audio of recordings you transcribe (and, after a sync, new recordings) is uploaded to `api.elevenlabs.io`. The sidebar then says "Audio sent to api.elevenlabs.io". Switch back to **On this Mac** at any time.
 - Summaries and Write Cleanly send transcript text to your chosen provider, and ask first. Local LLMs can run over loopback. Remote providers need HTTPS. Redirects and Limitless hosts are blocked.
 - Provider credentials live only in the macOS Keychain.
 
