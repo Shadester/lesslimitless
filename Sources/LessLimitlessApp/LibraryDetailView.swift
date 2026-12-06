@@ -66,7 +66,13 @@ struct LibraryDetailView: View {
         }
         .onDeleteCommand { if !selectedLines.isEmpty { pendingDelete = selectedLines } }
         .onExitCommand { selectedLines = [] }
-        .safeAreaInset(edge: .bottom) { if draft.mediaRelativePath != nil { playerBar } }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                // Stays in view while the transcript scrolls, next to the player.
+                if !selectedLines.isEmpty { selectionBar }
+                if draft.mediaRelativePath != nil { playerBar }
+            }
+        }
         .navigationTitle(draft.title)
         .toolbar {
             // Its own item with a button-sized frame, so the spinner sits centred in its capsule instead of
@@ -396,24 +402,6 @@ struct LibraryDetailView: View {
                 Toggle("Show \(draft.hiddenSegmentIDs.count) hidden", isOn: $showHidden).toggleStyle(.button).controlSize(.small)
             }
         }
-        if !selectedLines.isEmpty {
-            HStack {
-                Text("\(selectedLines.count) line(s) selected").foregroundStyle(.secondary)
-                Button("Hide") {
-                    let ids = selectedLines
-                    selectedLines = []
-                    Task { await library.setHidden(ids, true, in: draft.id) }
-                }
-                Button("Copy") {
-                    let text = displayedSegments.filter { selectedLines.contains($0.id) }.map(\.text).joined(separator: "\n")
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
-                Button("Delete…", role: .destructive) { pendingDelete = selectedLines }
-                Button("Clear") { selectedLines = [] }
-            }
-            .controlSize(.small)
-        }
         if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
             Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
         }
@@ -510,11 +498,43 @@ struct LibraryDetailView: View {
         .contentShape(Rectangle())
         .onTapGesture { click(segment) }
         .contextMenu {
+            // On a selected line the menu acts on the whole selection, otherwise on this line.
+            let target = selected ? selectedLines : [segment.id]
+            let count = target.count == 1 ? "Line" : "\(target.count) Lines"
+            Button("Hide \(count)") { hideLines(target) }
+            Button("Copy \(count)") { copyLines(target) }
+            Button("Delete \(count)…", role: .destructive) { pendingDelete = target }
+            Divider()
             if cutBlocker == nil {
                 Button("Start a New Conversation Here") { runCuts([ConversationCutRequest(time: segment.startTime, title: nil)]) }
                     .disabled(isWorking)
             }
         }
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            Text("\(selectedLines.count) line(s) selected").foregroundStyle(.secondary)
+            Spacer()
+            Button("Hide") { hideLines(selectedLines) }
+            Button("Copy") { copyLines(selectedLines) }
+            Button("Delete…", role: .destructive) { pendingDelete = selectedLines }
+            Button("Clear") { selectedLines = [] }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func hideLines(_ ids: Set<UUID>) {
+        selectedLines = []
+        Task { await library.setHidden(ids, true, in: draft.id) }
+    }
+
+    private func copyLines(_ ids: Set<UUID>) {
+        let text = displayedSegments.filter { ids.contains($0.id) }.map(\.text).joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private var playerBar: some View {
