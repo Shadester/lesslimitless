@@ -23,6 +23,8 @@ struct LibraryDetailView: View {
     @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
     @State private var confirmingClean = false
+    @State private var editingCleanText = false
+    @State private var cleanTextDraft = ""
     @State private var cutNotice: String?
     @StateObject private var playback = LibraryPlaybackController()
 
@@ -377,14 +379,41 @@ struct LibraryDetailView: View {
             HStack {
                 Text("Clean text").font(.headline)
                 Spacer()
-                Button("Copy", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(clean.text, forType: .string)
+                if !editingCleanText {
+                    Button("Copy", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(clean.text, forType: .string)
+                    }
+                    .buttonStyle(.borderless)
+                    .labelStyle(.titleAndIcon)
+                    Button("Edit", systemImage: "pencil") {
+                        cleanTextDraft = clean.text
+                        editingCleanText = true
+                    }
+                    .buttonStyle(.borderless)
+                    .labelStyle(.titleAndIcon)
+                    .help("Edit the text, for example to delete the notes once you have read them")
                 }
-                .buttonStyle(.borderless)
-                .labelStyle(.titleAndIcon)
             }
-            Text(clean.text).textSelection(.enabled)
+            if editingCleanText {
+                TextEditor(text: $cleanTextDraft)
+                    .font(.body)
+                    .frame(minHeight: 240)
+                    .scrollContentBackground(.hidden)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                HStack {
+                    Button("Save") {
+                        editingCleanText = false
+                        Task { await library.editCleanText(of: draft.id, text: cleanTextDraft) }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(cleanTextDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel", role: .cancel) { editingCleanText = false }
+                }
+            } else {
+                Text(clean.text).textSelection(.enabled)
+            }
             Text("Written \(clean.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(clean.kind.replacingOccurrences(of: "clean text · ", with: ""))")
                 .font(.caption).foregroundStyle(.secondary)
         }

@@ -519,6 +519,21 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Replaces the text of the latest clean text with the user's own edit.
+    func editCleanText(of id: UUID, text: String) async {
+        guard let store else { return }
+        do {
+            try await store.update(id: id) { latest in
+                if let index = latest.generatedArtifacts.lastIndex(where: { $0.kind.hasPrefix("clean text") }) {
+                    latest.generatedArtifacts[index].text = text
+                }
+            }
+            await reload()
+        } catch {
+            errorMessage = "Could not save the clean text"
+        }
+    }
+
     /// Hides or shows transcript lines. Hidden lines stay in the transcript but are left out of summaries and exports.
     func setHidden(_ segmentIDs: Set<UUID>, _ hidden: Bool, in id: UUID) async {
         guard let store else { return }

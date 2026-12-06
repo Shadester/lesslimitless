@@ -12,19 +12,19 @@ final class TranscriptCleanerTests: XCTestCase {
     }
 
     func testParseReadsTheFieldsOrFallsBackToTheWholeReply() {
-        let piece = TranscriptCleaner.parse(#"{"title":"Samtal","notesLabel":"Anmärkningar","notes":["Rättade Motive."],"summary":"0:00 Erik: Hej."}"#)
-        XCTAssertEqual(piece, .init(title: "Samtal", notesLabel: "Anmärkningar", notes: ["Rättade Motive."], turns: "0:00 Erik: Hej."))
+        let piece = TranscriptCleaner.parse(#"{"notesLabel":"Anmärkningar","notes":["Rättade Motive."],"summary":"0:00 Erik: Hej."}"#)
+        XCTAssertEqual(piece, .init(notesLabel: "Anmärkningar", notes: ["Rättade Motive."], turns: "0:00 Erik: Hej."))
         XCTAssertEqual(TranscriptCleaner.parse("```json\n{\"summary\":\"Hej.\"}\n```").turns, "Hej.")
         XCTAssertEqual(TranscriptCleaner.parse("Bara text."), .init(turns: "Bara text."))
     }
 
-    func testAssembleLaysOutHeadingNotesRuleAndTurns() {
+    func testAssembleLaysOutNotesRuleAndTurns() {
         let text = TranscriptCleaner.assemble([
-            .init(title: "Samtal mellan A och B – renskrivet", notesLabel: "Anmärkningar", notes: ["Rättade Motive."], turns: "0:00 A: Hej."),
-            .init(title: "Annat", notesLabel: nil, notes: ["Oscar stavas med c."], turns: "20:00 B: Hej då.")
-        ], language: "sv")
-        XCTAssertEqual(text, "SAMTAL MELLAN A OCH B – RENSKRIVET\n\nAnmärkningar: Rättade Motive. Oscar stavas med c.\n\n---\n\n0:00 A: Hej.\n\n20:00 B: Hej då.")
-        XCTAssertEqual(TranscriptCleaner.assemble([.init(turns: "Bara text.")], language: nil), "Bara text.", "no heading or rule when the reply had none")
+            .init(notesLabel: "Anmärkningar", notes: ["Rättade Motive."], turns: "0:00 A: Hej."),
+            .init(notesLabel: nil, notes: ["Oscar stavas med c."], turns: "20:00 B: Hej då.")
+        ])
+        XCTAssertEqual(text, "Anmärkningar: Rättade Motive. Oscar stavas med c.\n\n---\n\n0:00 A: Hej.\n\n20:00 B: Hej då.")
+        XCTAssertEqual(TranscriptCleaner.assemble([.init(turns: "Bara text.")]), "Bara text.", "no notes, no rule")
     }
 
     func testLongTranscriptsGoInPiecesAndComeBackInOrder() async throws {
@@ -38,7 +38,7 @@ final class TranscriptCleanerTests: XCTestCase {
         }
         XCTAssertEqual(backend.pieces.count, 3)
         XCTAssertEqual(progress, [1, 2, 3])
-        XCTAssertEqual(result.text.components(separatedBy: "\n\n").map { String($0.prefix(3)) }, ["REN", "Anm", "---", "P0:", "P1:", "P2:"])
+        XCTAssertEqual(result.text.components(separatedBy: "\n\n").map { String($0.prefix(3)) }, ["Anm", "---", "P0:", "P1:", "P2:"])
         XCTAssertTrue(backend.pieces.joined(separator: "\n").contains("[00:00]") && backend.pieces.joined(separator: "\n").contains("[00:29]"))
     }
 }
