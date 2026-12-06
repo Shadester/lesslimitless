@@ -128,7 +128,8 @@ public struct PendantSessionAssembler: Sendable {
     /// fire once per burst on real firmware and are recorded as provenance on the
     /// opening/closing page of an encounter, never as a split trigger.
     private func assembleGroup(_ pages: [PendantSessionPage]) -> PendantSessionAssembly {
-        let ordered = pages.sorted(by: isOrderedBefore)
+        let effective = Self.effectiveTimestamps(pages)
+        let ordered = pages.sorted { isOrderedBefore($0, $1, effective: effective) }
         var sessions: [PendantSessionManifest] = []
         var diagnostics: [PendantSessionDiagnostic] = []
         var contributions: [PendantSessionPageContribution] = []
@@ -159,8 +160,14 @@ public struct PendantSessionAssembler: Sendable {
                 let key = forcedSplitKeys.isEmpty && suppressedSplitKeys.isEmpty ? nil : page.identity.stableKey
                 let forced = key.map(forcedSplitKeys.contains) ?? false
                 var gap = false
-                if let previousTimestamp = previous.summary.timestamp, let timestamp = page.summary.timestamp,
-                   timestamp >= previousTimestamp, timestamp - previousTimestamp >= encounterGapMilliseconds {
+                let previousTimestamp = effective[previous.identity], timestamp = effective[page.identity]
+                if let previousTimestamp, let timestamp {
+                    if timestamp >= previousTimestamp, timestamp - previousTimestamp >= encounterGapMilliseconds {
+                        gap = !(key.map(suppressedSplitKeys.contains) ?? false)
+                    }
+                } else if (previousTimestamp == nil) != (timestamp == nil) {
+                    // Pages with no time at all and pages with one are not the same stretch of recording; without
+                    // this split an untimed page could join two encounters.
                     gap = !(key.map(suppressedSplitKeys.contains) ?? false)
                 }
                 if forced || gap {
@@ -206,14 +213,35 @@ public struct PendantSessionAssembler: Sendable {
         return opus
     }
 
-    /// Total order across a whole encounter, which may span many bursts (and thus
-    /// many sessionIDs/sequence counters). Timestamp wins when both pages have one;
-    /// otherwise falls back to sessionID (numeric, since it restarts per burst),
-    /// then sequence, then pageIndex.
-    private func isOrderedBefore(_ lhs: PendantSessionPage, _ rhs: PendantSessionPage) -> Bool {
-        if let l = lhs.summary.timestamp, let r = rhs.summary.timestamp, l != r {
-            return l < r
+    /// A time for every page that has one to go by: its own timestamp, or the nearest one in the same burst (the page
+    /// before it, else the page after it). A page in a burst with no timestamp at all gets none.
+    static func effectiveTimestamps(_ pages: [PendantSessionPage]) -> [PendantPageIdentity: UInt64] {
+        struct Burst: Hashable { let session: String; let run: String }
+        var result: [PendantPageIdentity: UInt64] = [:]
+        for (_, group) in Dictionary(grouping: pages, by: { Burst(session: $0.identity.sessionID, run: $0.identity.runID) }) {
+            let sorted = group.sorted { ($0.identity.sequence, $0.identity.pageIndex) < ($1.identity.sequence, $1.identity.pageIndex) }
+            var times = [UInt64?](repeating: nil, count: sorted.count)
+            var last: UInt64?
+            for (index, page) in sorted.enumerated() {
+                if let own = page.summary.timestamp { last = own }
+                times[index] = last
+            }
+            var next: UInt64?
+            for index in sorted.indices.reversed() {
+                if let own = sorted[index].summary.timestamp { next = own }
+                if times[index] == nil { times[index] = next }
+            }
+            for (index, page) in sorted.enumerated() { if let time = times[index] { result[page.identity] = time } }
         }
+        return result
+    }
+
+    /// Total order across a whole encounter, which may span many bursts (and thus many sessionIDs/sequence counters):
+    /// by effective timestamp (pages with none first), then sessionID (numeric, since it restarts per burst), then
+    /// sequence, then pageIndex. Every key is compared the same way for every pair, so the order is consistent.
+    private func isOrderedBefore(_ lhs: PendantSessionPage, _ rhs: PendantSessionPage, effective: [PendantPageIdentity: UInt64]) -> Bool {
+        let l = effective[lhs.identity] ?? 0, r = effective[rhs.identity] ?? 0
+        if l != r { return l < r }
         let lSessionID = lhs.identity.sessionID, rSessionID = rhs.identity.sessionID
         if let l = Int(lSessionID), let r = Int(rSessionID), l != r { return l < r }
         if lSessionID != rSessionID { return lSessionID < rSessionID }

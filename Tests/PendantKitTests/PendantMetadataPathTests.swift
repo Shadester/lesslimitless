@@ -1,4 +1,3 @@
-import COpus
 import Foundation
 import XCTest
 @testable import PendantKit
@@ -21,9 +20,9 @@ final class PendantMetadataPathTests: XCTestCase {
             _ = try ledger.ingest(opusPage(timestamp: timestamp, opus: packets[packetIndex]), for: identity)
             packetIndex += 1
         }
-        for n in 0..<3 { try add(session: "1", sequence: n, timestamp: 1_800_000_000_000 + UInt64(n) * 20) }
-        for n in 0..<2 { try add(session: "2", sequence: n, timestamp: 1_800_000_030_000 + UInt64(n) * 20) }
-        for n in 0..<3 { try add(session: "3", sequence: n, timestamp: 1_800_000_900_000 + UInt64(n) * 20) }
+        for n in 0..<3 { try add(session: "1", sequence: n, timestamp: 1_700_000_000_000 + UInt64(n) * 20) }
+        for n in 0..<2 { try add(session: "2", sequence: n, timestamp: 1_700_000_030_000 + UInt64(n) * 20) }
+        for n in 0..<3 { try add(session: "3", sequence: n, timestamp: 1_700_000_900_000 + UInt64(n) * 20) }
         try ledger.markFailed(PendantPageIdentity(deviceID: "dev", sessionID: "3", runID: "1", sequence: 1, pageIndex: 6), reason: "corrupt")
         return Fixture(vault: vault, exports: exports, ledger: ledger)
     }
@@ -72,11 +71,47 @@ final class PendantMetadataPathTests: XCTestCase {
         // export; the first encounter is not read at all.
         let packet = try encodedPackets(count: 1)[0]
         let identity = PendantPageIdentity(deviceID: "dev", sessionID: "3", runID: "1", sequence: 3, pageIndex: 99)
-        _ = try fixture.ledger.ingest(opusPage(timestamp: 1_800_000_900_080, opus: packet), for: identity)
+        _ = try fixture.ledger.ingest(opusPage(timestamp: 1_700_000_900_080, opus: packet), for: identity)
         let grown = try pipeline.exportToLibrary(wavRootURL: fixture.exports)
         XCTAssertEqual(PendantPageIndex.rawReadCount - settled, 1 + 3, "the new page for the index, then the grown encounter's three usable pages for the export")
         XCTAssertEqual(grown.exportedSessions[0].archiveID, first.exportedSessions[0].archiveID)
         XCTAssertNotEqual(grown.exportedSessions[1].archiveID, first.exportedSessions[1].archiveID)
+    }
+
+    func testAPageStampedInTheFutureKeepsItsPlaceButNotItsTime() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let packets = try encodedPackets(count: 3)
+        func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "dev", sessionID: "1", runID: "1", sequence: n, pageIndex: n) }
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000)
+        _ = try ledger.ingest(opusPage(timestamp: now - 5_000, opus: packets[0]), for: id(0))
+        _ = try ledger.ingest(opusPage(timestamp: now + 6 * 3_600_000, opus: packets[1]), for: id(1)) // the pendant's clock is six hours ahead
+        _ = try ledger.ingest(opusPage(timestamp: now - 3_000, opus: packets[2]), for: id(2))
+        let session = try XCTUnwrap(PendantVaultSessionPipeline(ledger: ledger).metadataSessions().sessions.first)
+        XCTAssertEqual(session.contributions.count, 3)
+        XCTAssertEqual(session.contributions.map { $0.timestamp != nil }, [true, false, true])
+    }
+
+    func testContiguousPagesHaveTimestampsOneAudioLengthApart() throws {
+        // The page timestamp is where the page's audio starts: each page begins when the one before it ended.
+        let root = try makeRoot(), exports = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: exports) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let sizes = [320, 640, 160, 960] // 20, 40, 10 and 60 ms
+        let packets = try PageFixtures.encodedPackets(frameSizes: sizes)
+        var time: UInt64 = 1_700_000_000_000
+        for (n, size) in sizes.enumerated() {
+            let identity = PendantPageIdentity(deviceID: "dev", sessionID: "1", runID: "1", sequence: n, pageIndex: n)
+            _ = try ledger.ingest(PageFixtures.flashPage(timestamp: time, opus: packets[n]), for: identity)
+            time += UInt64(size / 16)
+        }
+        let offsets = try XCTUnwrap(PendantVaultSessionPipeline(ledger: ledger).allEncounterPageOffsets().first).offsets
+        XCTAssertEqual(offsets.count, 4)
+        for (a, b) in zip(offsets, offsets.dropFirst()) {
+            let clock = Double(try XCTUnwrap(b.timestampMilliseconds) - XCTUnwrap(a.timestampMilliseconds)) / 1_000
+            XCTAssertEqual(clock, b.startSeconds - a.startSeconds, accuracy: 0.0005, "clock distance equals the audio length of the earlier page")
+        }
     }
 
     func testAPageChangedOnDiskIsLeftOutAloneAndReported() throws {
@@ -94,42 +129,7 @@ final class PendantMetadataPathTests: XCTestCase {
         XCTAssertEqual(first.lostPages, 1)
     }
 
-    // MARK: helpers
-
-    private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MetadataPath-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
-    }
-
-    private func encodedPackets(count: Int) throws -> [Data] {
-        var error: Int32 = 0
-        guard let encoder = opus_encoder_create(16_000, 1, OPUS_APPLICATION_AUDIO, &error) else { throw NSError(domain: "MetadataPath", code: Int(error)) }
-        defer { opus_encoder_destroy(encoder) }
-        return try (0..<count).map { frame in
-            let input = (0..<320).map { Float(sin(Double($0 + frame * 7) * .pi * 2 / 32)) * 0.5 }
-            var output = Array(repeating: UInt8.zero, count: OpusDecoder.maximumPacketBytes)
-            let length = opus_encode_float(encoder, input, 320, &output, Int32(output.count))
-            guard length > 0 else { throw NSError(domain: "MetadataPath", code: Int(length)) }
-            return Data(output.prefix(Int(length)))
-        }
-    }
-
-    private func opusPage(timestamp: UInt64, opus: Data) -> Data {
-        func varint(_ value: UInt64, _ data: inout Data) {
-            var v = value
-            while v >= 0x80 { data.append(UInt8(v & 0x7F) | 0x80); v >>= 7 }
-            data.append(UInt8(v))
-        }
-        var audio = Data()
-        varint(4 << 3 | 2, &audio); varint(UInt64(opus.count), &audio); audio.append(opus)
-        varint(10 << 3, &audio); varint(1, &audio)
-        varint(11 << 3, &audio); varint(1, &audio)
-        var chunk = Data()
-        varint(2 << 3 | 2, &chunk); varint(UInt64(audio.count), &chunk); chunk.append(audio)
-        var page = Data()
-        varint(1 << 3, &page); varint(timestamp, &page)
-        varint(3 << 3 | 2, &page); varint(UInt64(chunk.count), &page); page.append(chunk)
-        return page
-    }
+    private func makeRoot() throws -> URL { try PageFixtures.makeRoot("MetadataPath") }
+    private func encodedPackets(count: Int) throws -> [Data] { try PageFixtures.encodedPackets(frameSizes: Array(repeating: 320, count: count)) }
+    private func opusPage(timestamp: UInt64, opus: Data) -> Data { PageFixtures.flashPage(timestamp: timestamp, opus: opus) }
 }

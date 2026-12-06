@@ -325,6 +325,13 @@ public struct PendantVaultSessionPipeline {
             }
         }
         let facts = PendantPageIndex.facts(for: candidates, ledger: ledger, parser: parser)
+        // A page that says it was recorded more than five minutes after the Mac received it has a clock that was set
+        // ahead. Its time is left out, so it stays with the pages of its own burst and does not give the recording a
+        // time of day; the page itself is kept.
+        func trusted(_ record: PendantPageRecord, _ timestamp: UInt64?) -> UInt64? {
+            guard let timestamp else { return nil }
+            return timestamp > UInt64(Swift.max(0, record.receivedAt.timeIntervalSince1970 * 1_000)) + 300_000 ? nil : timestamp
+        }
         var pages: [PendantSessionPage] = []
         for record in candidates {
             let identity = record.identity
@@ -344,14 +351,16 @@ public struct PendantVaultSessionPipeline {
             if chunks.isEmpty && (known.didStart || known.didStop) {
                 chunks = [FlashPageChunk(timeOffset: nil, audioData: placeholderAudio(start: known.didStart, stop: known.didStop, packet: false))]
             }
-            pages.append(PendantSessionPage(identity: identity, summary: FlashPageSummary(timestamp: known.timestamp, bootUptime: known.bootUptime, chunks: chunks)))
+            pages.append(PendantSessionPage(identity: identity, summary: FlashPageSummary(timestamp: trusted(record, known.timestamp), bootUptime: known.bootUptime, chunks: chunks)))
         }
         let assembly = assembler.assemble(pages)
         let counts = Dictionary(uniqueKeysWithValues: facts.map { ($0.key, $0.value.sampleCounts) })
         let sessions = assembly.sessions.map { session in
             PendantSessionManifest(
                 index: session.index,
-                contributions: session.contributions.map { PendantSessionPageContribution(identity: $0.identity, timestamp: $0.timestamp, sampleCounts: counts[$0.identity] ?? []) },
+                contributions: session.contributions.map {
+                    PendantSessionPageContribution(identity: $0.identity, timestamp: $0.timestamp, sampleCounts: counts[$0.identity] ?? [])
+                },
                 openingBoundary: session.openingBoundary,
                 closingBoundary: session.closingBoundary
             )

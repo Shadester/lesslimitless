@@ -346,6 +346,8 @@ struct LibraryDetailView: View {
         parts.append(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
         if let language = draft.language, let name = Locale(identifier: "en").localizedString(forLanguageCode: language) { parts.append(name) }
         if draft.mediaRelativePath == nil { parts.append("Audio deleted") }
+        // No page times (the pendant's clock was never set, or its pages are gone): times of day count from the sync.
+        if case .pendant = draft.source, draft.mediaRelativePath != nil, draft.clockAnchors.isEmpty { parts.append("Time of day approximate") }
         return parts.joined(separator: " · ")
     }
 

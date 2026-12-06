@@ -70,6 +70,21 @@ final class PendantSessionAssemblerTests: XCTestCase {
         XCTAssertEqual(result.sessions[0].closingBoundary, .recordingStopped(stopWithTimestamp.identity))
     }
 
+    func testPagesWithoutATimeDoNotBridgeTwoEncountersAndTheOrderIsTheSameForAnyInput() {
+        let untimed = [page(0, sessionID: "1", timestamp: nil, audio: audio(bytes: [1])), page(1, sessionID: "1", timestamp: nil, audio: audio(bytes: [2]))]
+        let early = [page(0, sessionID: "2", timestamp: 1_000, audio: audio(bytes: [3])), page(1, sessionID: "2", timestamp: 1_020, audio: audio(bytes: [4]))]
+        let late = [page(0, sessionID: "3", timestamp: 9_000_000, audio: audio(bytes: [5])), page(1, sessionID: "3", timestamp: nil, audio: audio(bytes: [6]))]
+        let all = untimed + early + late
+        let reference = PendantSessionAssembler().assemble(all).sessions.map { $0.contributions.map(\.encodedOpusBytes) }
+        XCTAssertEqual(reference.count, 3, "untimed pages, then the two timed encounters: nothing bridges them")
+        XCTAssertEqual(reference[2], [[Data([5])], [Data([6])]], "a page with no time stays with the page before it in its burst")
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<25 {
+            let shuffled = all.shuffled(using: &generator)
+            XCTAssertEqual(PendantSessionAssembler().assemble(shuffled).sessions.map { $0.contributions.map(\.encodedOpusBytes) }, reference)
+        }
+    }
+
     func testExcludesPCMNonOpusAndEncryptedAudio() {
         let pcmOnly = page(1, timestamp: 1, audio: audio(codecType: 2, bytes: nil, pcm: Data([7])))
         let nonOpus = page(2, timestamp: 2, audio: audio(codecType: 9, bytes: [8]))
