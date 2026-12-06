@@ -1,6 +1,7 @@
 import Combine
 import Domain
 import Foundation
+import os
 import PendantKit
 
 @MainActor
@@ -75,6 +76,8 @@ final class LibraryController: ObservableObject {
     func activity(for recordingID: UUID) -> Activity? {
         activities.first { $0.recordingID == recordingID }
     }
+
+    private static let log = Logger(subsystem: "app.lesslimitless", category: "transcription")
 
     private func begin(_ kind: Activity.Kind, recording: UUID? = nil) -> UUID {
         let activity = Activity(kind: kind, recordingID: recording)
@@ -455,7 +458,11 @@ final class LibraryController: ObservableObject {
             if !segments.isEmpty {
                 setStage("Telling speakers apart", for: activity)
                 var found = transcribed.speakers
-                if found == nil { found = try? await SpeakerDiarizer.spans(in: mediaURL) }
+                if found == nil {
+                    do { found = try await SpeakerDiarizer.spans(in: mediaURL) }
+                    catch { Self.log.error("local speaker detection failed: \(String(describing: error), privacy: .public)") }
+                }
+                Self.log.info("speaker spans used: \(found?.count ?? -1)")
                 if let spans = found, !spans.isEmpty {
                     segments = segments.droppingUnvoiced(spans)
                     segments = tailStart == nil ? segments.assigningSpeakers(spans) : segments.assigningSpeakers(spans, keeping: kept)
@@ -544,6 +551,7 @@ final class LibraryController: ObservableObject {
         let known = recording.language
         let result = try await backend.transcribe(wav: mediaURL, from: tailStart ?? 0, language: known, progress: { relay.report($0) })
         let language = result.language ?? known
+        Self.log.info("online transcription: \(result.segments.count) lines, \(result.speakers?.count ?? -1) speaker spans, \(Set((result.speakers ?? []).map(\.id)).count) voices, language \(language ?? "none", privacy: .public)")
         let segments = result.segments.collapsingHallucinatedRepeats().droppingKnownHallucinations().droppingWrongScriptGibberish(language: language)
         setStage(nil, for: activity)
         return (segments, language, result.speakers)

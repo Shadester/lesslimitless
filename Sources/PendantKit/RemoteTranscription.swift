@@ -238,7 +238,7 @@ public struct ElevenLabsTranscriber: RemoteTranscriber {
         var run: [Spoken] = []
         func flush() {
             guard let first = run.first, let last = run.last else { return }
-            segments += TranscriptSegment.segments(fromWords: run.map(\.word))
+            segments += TranscriptSegment.segments(fromWords: run.map(\.word), maximumGap: 2)
             if let speaker = first.speaker { spans.append(SpeakerSpan(id: speaker, start: first.word.start, end: last.word.end)) }
             run = []
         }
