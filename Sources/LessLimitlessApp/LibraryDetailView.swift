@@ -94,8 +94,9 @@ struct LibraryDetailView: View {
                             .disabled(draft.mediaRelativePath == nil)
                     }
                     Section("Conversations") {
-                        Button("Split at Playhead") { splitAtPlayhead() }
+                        Button("Split Recording at Current Position") { splitAtPlayhead() }
                             .disabled(cutBlocker != nil || !playback.isReady || isWorking)
+                            .help("Cuts this recording in two where the audio player is now. Play to the spot first.")
                         Button("Find Conversations…") { showingSuggestions = true }
                             .disabled(cutBlocker != nil || draft.transcriptSegments.isEmpty || settings.summaryBackend == nil || isWorking)
                         Button("Merge with Previous Conversation") { merge(with: neighbors.previous, isNext: false) }

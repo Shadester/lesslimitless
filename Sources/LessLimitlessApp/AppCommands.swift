@@ -41,7 +41,7 @@ struct AppCommands: Commands {
             Button("Forward 15 Seconds") { recording?.skipForward?() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(recording?.skipForward == nil)
             Divider()
-            Button("Split Conversation at Playhead") { recording?.splitAtPlayhead?() }
+            Button("Split Recording at Current Position") { recording?.splitAtPlayhead?() }
                 .keyboardShortcut("k").disabled(recording?.splitAtPlayhead == nil)
             Button("Merge with Next Conversation") { recording?.mergeWithNext?() }.disabled(recording?.mergeWithNext == nil)
             Divider()
