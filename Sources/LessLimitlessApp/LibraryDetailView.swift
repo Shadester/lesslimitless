@@ -219,7 +219,7 @@ struct LibraryDetailView: View {
             Button("Summarize Again", role: .destructive) { runSummary() }
         }
         .confirmationDialog(
-            "Write the transcript out as clean, readable text? It is added as its own card; the transcript stays as it is. \(settings.privacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.privacyStatus.text)).")",
+            "Write the transcript out as clean, readable text? It is added as its own card; the transcript stays as it is. \(settings.summaryPrivacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.summaryPrivacyStatus.text)).")",
             isPresented: $confirmingClean,
             titleVisibility: .visible
         ) {
@@ -229,7 +229,7 @@ struct LibraryDetailView: View {
             }
         }
         .confirmationDialog(
-            "Translate the transcript to English? It is added next to the original, which stays as it is. \(settings.privacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.privacyStatus.text)).")",
+            "Translate the transcript to English? It is added next to the original, which stays as it is. \(settings.summaryPrivacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.summaryPrivacyStatus.text)).")",
             isPresented: $confirmingTranslate,
             titleVisibility: .visible
         ) {

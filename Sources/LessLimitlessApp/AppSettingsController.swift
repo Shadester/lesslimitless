@@ -216,10 +216,8 @@ final class AppSettingsController: ObservableObject {
     /// What the sidebar footer says about where transcript text can go. Audio and
     /// transcription stay on the Mac unless Online transcription is on; summaries
     /// can only go to the configured provider.
-    var privacyStatus: (text: String, symbol: String) {
-        if transcriptionMode == .online, onlineAudioAcknowledged {
-            return ("Audio sent to \(onlineHost)", "icloud.and.arrow.up")
-        }
+    /// Where transcript text can go (to the summary provider), for the confirmations that send text and the conversation finder.
+    var summaryPrivacyStatus: (text: String, symbol: String) {
         let local = (text: "Local only", symbol: "lock.fill")
         guard summaryBackend != nil else { return local }
         let destination: String
@@ -233,6 +231,14 @@ final class AppSettingsController: ObservableObject {
         }
         let text = autoSummarize ? "Summaries sent to \(destination)" : "Summaries sent to \(destination) on request"
         return (text, "icloud.and.arrow.up")
+    }
+
+    /// The sidebar footer: where audio goes (only if Online transcription is on) and where transcript text can go.
+    var privacyStatus: (text: String, symbol: String) {
+        let summaries = summaryPrivacyStatus
+        guard transcriptionMode == .online, onlineAudioAcknowledged else { return summaries }
+        let audio = "Audio sent to \(onlineHost)"
+        return (summaries.text == "Local only" ? audio : "\(audio) · \(summaries.text)", "icloud.and.arrow.up")
     }
 
     private static func resolveExecutable(_ name: String) -> String? {

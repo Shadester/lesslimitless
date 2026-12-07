@@ -35,7 +35,7 @@ struct ConversationSuggestionsSheet: View {
             switch phase {
             case .ready:
                 Text("Your summary provider reads this transcript and proposes where a new conversation starts. You choose which cuts to make; the audio is only cut from the pendant's stored pages.")
-                Label(settings.privacyStatus.text, systemImage: settings.privacyStatus.symbol)
+                Label(settings.summaryPrivacyStatus.text, systemImage: settings.summaryPrivacyStatus.symbol)
                     .font(.caption).foregroundStyle(.secondary)
             case .searching:
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the transcript…") }
