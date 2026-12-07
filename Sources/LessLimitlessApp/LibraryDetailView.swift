@@ -434,6 +434,18 @@ struct LibraryDetailView: View {
         return draft.transcriptSegments.compactMap(\.speaker).filter { seen.insert($0).inserted }
     }
 
+    /// For a voice the detector split in two: move this speaker's lines to another one.
+    private func mergeMenu(for label: String) -> some View {
+        Menu("Merge into…", systemImage: "arrow.triangle.merge") {
+            ForEach(speakerLabels.filter { $0 != label }, id: \.self) { other in
+                Button(draft.speakerName(other)) { Task { await library.mergeSpeakers(of: draft.id, from: label, into: other) } }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Count this speaker's lines as another speaker's")
+    }
+
     private var speakersCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Speakers").font(.headline)
@@ -451,11 +463,12 @@ struct LibraryDetailView: View {
                     }
                     .buttonStyle(.borderless)
                     .help(allHidden ? "Show this speaker's lines again" : "Hide this speaker's lines, for example background music")
+                    if speakerLabels.count > 1 { mergeMenu(for: label) }
                     Text("\(lines.count) lines · “\(lines.first?.text.trimmingCharacters(in: .whitespaces) ?? "")”")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            Text("Names show on every line from that speaker, and Summarize Again uses them. Hidden lines stay in the transcript but are left out of summaries and exports.")
+            Text("Names show on every line from that speaker, and Summarize Again uses them. If one person was split into two speakers, use Merge into… on one of them. Hidden lines stay in the transcript but are left out of summaries and exports.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding()

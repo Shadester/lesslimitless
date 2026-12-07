@@ -93,6 +93,15 @@ final class LibraryController: ObservableObject {
         func report(_ fraction: Double) {
             Task { @MainActor [controller, activity] in controller?.setProgress(fraction, for: activity) }
         }
+        private let lock = NSLock()
+        private var lastStage: String?
+        /// Sets the stage text once per change; progress reports come many times a second.
+        func stage(_ text: String) {
+            lock.lock(); defer { lock.unlock() }
+            guard lastStage != text else { return }
+            lastStage = text
+            Task { @MainActor [controller, activity] in controller?.setStage(text, for: activity) }
+        }
     }
 
     private func setStage(_ stage: String?, for activity: UUID) {
@@ -546,10 +555,15 @@ final class LibraryController: ObservableObject {
     private func transcribeOnline(
         _ backend: any RemoteTranscriber, mediaURL: URL, recording: LibraryRecording, tailStart: TimeInterval?, activity: UUID
     ) async throws -> (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?) {
-        setStage("Transcribing online", for: activity)
+        setStage("Uploading the audio", for: activity)
         let relay = ProgressRelay(self, activity: activity)
         let known = recording.language
-        let result = try await backend.transcribe(wav: mediaURL, from: tailStart ?? 0, language: known, progress: { relay.report($0) })
+        // The upload reports real progress. After it, the service works on the whole file and answers once, with
+        // nothing to report until then, so the bar stays at 90% and the stage says what is going on.
+        let result = try await backend.transcribe(wav: mediaURL, from: tailStart ?? 0, language: known, progress: {
+            relay.report($0)
+            if $0 >= 0.89 { relay.stage("Waiting for the transcription service") }
+        })
         let language = result.language ?? known
         Self.log.info("online transcription: \(result.segments.count) lines, \(result.speakers?.count ?? -1) speaker spans, \(Set((result.speakers ?? []).map(\.id)).count) voices, language \(language ?? "none", privacy: .public)")
         let segments = result.segments.collapsingHallucinatedRepeats().droppingKnownHallucinations().droppingWrongScriptGibberish(language: language)
@@ -651,6 +665,24 @@ final class LibraryController: ObservableObject {
             await reload()
         } catch {
             errorMessage = "Could not delete the lines"
+        }
+    }
+
+    /// Counts the lines of one detected voice as another's, for when the detector split one person in two.
+    /// The name given to `from` moves over when `into` has none.
+    func mergeSpeakers(of id: UUID, from: String, into: String) async {
+        guard let store, from != into else { return }
+        do {
+            try await store.update(id: id) { latest in
+                for index in latest.transcriptSegments.indices where latest.transcriptSegments[index].speaker == from {
+                    latest.transcriptSegments[index].speaker = into
+                }
+                if latest.speakerNames[into] == nil { latest.speakerNames[into] = latest.speakerNames[from] }
+                latest.speakerNames[from] = nil
+            }
+            await reload()
+        } catch {
+            errorMessage = "Could not merge the speakers"
         }
     }
 
