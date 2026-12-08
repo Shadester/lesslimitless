@@ -57,8 +57,21 @@ jobs:
             --identity "$IDENTITY" \
             --version "$VERSION" --build "$VERSION" \
             --notary-profile "$NOTARY_PROFILE" --notarize --dmg
+      - name: Generate update feed
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          mkdir dist/appcast
+          cp dist/Less-Limitless.dmg dist/appcast/
+          echo "$SPARKLE_ED_PRIVATE_KEY" | .build/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file - \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" \
+            dist/appcast
+          # An unsigned feed would be rejected by every installed app.
+          grep -q 'sparkle:edSignature' dist/appcast/appcast.xml
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Less-Limitless.dmg
+          files: |
+            dist/Less-Limitless.dmg
+            dist/appcast/appcast.xml
           generate_release_notes: true

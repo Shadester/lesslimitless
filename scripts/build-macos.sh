@@ -126,6 +126,13 @@ install_name_tool -id "@rpath/$OPUS_NAME" "$FRAMEWORKS/$OPUS_NAME"
 
 SIGN_TARGETS=("$FRAMEWORKS/$OPUS_NAME" "$CONTENTS/MacOS/$CLI")
 
+# Sparkle (in-app updates). ditto keeps the framework's symlinks; nested code is signed inside-out.
+SPARKLE="$FRAMEWORKS/Sparkle.framework"
+ditto "$BIN_DIR/Sparkle.framework" "$SPARKLE"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$CONTENTS/MacOS/$EXECUTABLE"
+SIGN_TARGETS+=("$SPARKLE/Versions/B/XPCServices/Installer.xpc" "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+  "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE")
+
 if (( ! SKIP_WHISPER )); then
   WHISPER_PREFIX="$(brew --prefix whisper.cpp)"
   GGML_PREFIX="$(brew --prefix ggml)"
@@ -180,10 +187,10 @@ if (( ! SKIP_WHISPER )); then
 fi
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
-  for target in "${SIGN_TARGETS[@]}"; do codesign --force --sign - "$target"; done
+  for target in "${SIGN_TARGETS[@]}"; do codesign --force --preserve-metadata=entitlements --sign - "$target"; done
   codesign --force --sign - "$APP"
 else
-  for target in "${SIGN_TARGETS[@]}"; do codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$target"; done
+  for target in "${SIGN_TARGETS[@]}"; do codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$target"; done
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"

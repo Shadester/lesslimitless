@@ -123,8 +123,22 @@ To notarize, create an `xcrun notarytool` Keychain profile first, then add `--no
 | `APPLE_API_KEY_BASE64` | Base64 App Store Connect API `.p8` key |
 | `APPLE_API_KEY_ID` | API key ID |
 | `APPLE_API_ISSUER_ID` | Issuer ID |
+| `SPARKLE_ED_PRIVATE_KEY` | Private key that signs updates (see below) |
 
 No Apple ID password or provisioning profile is needed.
+
+## Updates
+
+The app updates itself with [Sparkle](https://sparkle-project.org). It reads `appcast.xml` from the latest GitHub Release. Use **Check for Updates…** in the app menu to check now. Version 0.1.0 cannot update itself, so install the next version by hand.
+
+To make the signing key, one time:
+
+```sh
+swift package resolve
+.build/artifacts/sparkle/Sparkle/bin/generate_keys             # prints the public key for Resources/Info.plist
+.build/artifacts/sparkle/Sparkle/bin/generate_keys -x sparkle.key
+gh secret set SPARKLE_ED_PRIVATE_KEY < sparkle.key && rm sparkle.key
+```
 
 ## Use the library from an LLM
 

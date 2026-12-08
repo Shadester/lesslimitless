@@ -1,4 +1,5 @@
 import PendantKit
+import Sparkle
 import SwiftUI
 
 @main
@@ -8,6 +9,7 @@ struct LessLimitlessApp: App {
     @StateObject private var settings = AppSettingsController()
     @StateObject private var navigation = AppNavigation()
     @StateObject private var sync = PendantSyncCoordinator()
+    private let updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     var body: some Scene {
         WindowGroup {
@@ -21,7 +23,7 @@ struct LessLimitlessApp: App {
         }
         .windowStyle(.automatic)
         .commands {
-            AppCommands(navigation: navigation, client: pendantClient, sync: sync, library: library, settings: settings)
+            AppCommands(navigation: navigation, client: pendantClient, sync: sync, library: library, settings: settings, updater: updater.updater)
         }
         Settings {
             SettingsView()

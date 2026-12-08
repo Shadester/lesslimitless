@@ -21,7 +21,7 @@
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>0.1.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
@@ -30,6 +30,10 @@
     <string>Less Limitless will use the microphone only when you explicitly start a Mac recording with microphone capture enabled.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Less Limitless uses Screen Recording permission only when you explicitly capture local system or application audio.</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/Shadester/lesslimitless/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>jwEyASs8IQdPCENcI4tojw4RPKNRHpGWLs+Lo8Pe8e4=</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
