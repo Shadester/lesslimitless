@@ -126,9 +126,27 @@ final class LibraryController: ObservableObject {
         await reload()
     }
 
+    private var recapDirectory: URL { rootURL.appendingPathComponent("DayRecaps", isDirectory: true) }
+
+    /// Every conversation that started on `day`, whatever the Library is searching for.
+    func recordings(on day: Date) async -> [LibraryRecording] {
+        await store?.recordings().filter { Calendar.current.isDate($0.startedAt, inSameDayAs: day) } ?? []
+    }
+
+    func dayRecap(for day: Date) -> DayRecap? { DayRecap.load(for: day, in: recapDirectory) }
+
+    func writeDayRecap(for day: Date, backend: any SummaryBackend) async throws -> DayRecap? {
+        let recap = try await DayRecap.write(await recordings(on: day), backend: backend)
+        try recap?.save(for: day, in: recapDirectory)
+        // Drops it again if one of its conversations was deleted while it was being written.
+        await reload()
+        return dayRecap(for: day)
+    }
+
     func reload() async {
         guard let store else { hasLoaded = true; return }
         recordings = await store.recordings()
+        DayRecap.prune(in: recapDirectory, keeping: recordings)
         hasLoaded = true
     }
 

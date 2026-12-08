@@ -39,6 +39,7 @@ struct DayTimelineView: View {
     @State private var zoom: DayZoom = .fit
     @State private var selection: DateInterval?
     @State private var openedID: UUID?
+    @State private var showingRecap = false
     @State private var title = ""
     @State private var levels: [UUID: [UInt8]] = [:]
     @State private var audioSeconds: [UUID: TimeInterval] = [:]
@@ -94,6 +95,7 @@ struct DayTimelineView: View {
                 if let recording = library.recordings.first(where: { $0.id == id }) { LibraryDetailView(recording: recording) }
             }
         }
+        .sheet(isPresented: $showingRecap) { DayRecapSheet(day: day) }
         .task { pickInitialDay() }
         .task(id: loadKey) { await loadLevels() }
         .onChange(of: playback.currentTime) { _, time in
@@ -126,6 +128,7 @@ struct DayTimelineView: View {
                 .labelsHidden()
             Button { moveDay(by: 1) } label: { Image(systemName: "chevron.right") }
             Button("Today") { day = Calendar.current.startOfDay(for: Date()); selection = nil }
+            Button("Recap") { showingRecap = true }.help("Sum up this day from its conversation summaries")
             Spacer()
             legend
             Picker("Zoom", selection: $zoom) {
