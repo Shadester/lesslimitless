@@ -128,9 +128,12 @@ final class LibraryController: ObservableObject {
 
     private var recapDirectory: URL { rootURL.appendingPathComponent("DayRecaps", isDirectory: true) }
 
-    /// Every conversation that started on `day`, whatever the Library is searching for.
+    /// The whole library, whatever the Library view is searching for.
+    func allRecordings() async -> [LibraryRecording] { await store?.recordings() ?? [] }
+
+    /// Every conversation that started on `day`.
     func recordings(on day: Date) async -> [LibraryRecording] {
-        await store?.recordings().filter { Calendar.current.isDate($0.startedAt, inSameDayAs: day) } ?? []
+        await allRecordings().filter { Calendar.current.isDate($0.startedAt, inSameDayAs: day) }
     }
 
     func dayRecap(for day: Date) -> DayRecap? { DayRecap.load(for: day, in: recapDirectory) }

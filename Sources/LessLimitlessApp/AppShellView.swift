@@ -9,7 +9,7 @@ struct AppShellView: View {
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var sync: PendantSyncCoordinator
     /// What the sidebar shows as selected and the detail shows. Kept as view state so a click updates both
-    /// at once; `AppNavigation` mirrors it for the menu commands (⌘1…⌘4).
+    /// at once; `AppNavigation` mirrors it for the menu commands (⌘1…⌘6).
     @State private var selection: Destination? = .library
 
     private var visibleDestinations: [Destination] {
@@ -59,6 +59,7 @@ struct AppShellView: View {
         case .record: RecordView()
         case .pendant: PendantView()
         case .tasks: TasksView()
+        case .ask: AskView()
         }
     }
 
@@ -79,6 +80,7 @@ struct AppShellView: View {
 enum Destination: String, CaseIterable, Identifiable {
     case library
     case day
+    case ask
     case pendant
     case tasks
     case record
@@ -93,6 +95,7 @@ enum Destination: String, CaseIterable, Identifiable {
         case .record: "record.circle"
         case .pendant: "wave.3.right.circle"
         case .tasks: "checklist"
+        case .ask: "questionmark.bubble"
         }
     }
 }

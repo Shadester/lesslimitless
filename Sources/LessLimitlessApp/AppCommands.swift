@@ -26,6 +26,7 @@ struct AppCommands: Commands {
                 Button("Record") { navigation.destination = .record }.keyboardShortcut("4")
             }
             Button("Day") { navigation.destination = .day }.keyboardShortcut("5")
+            Button("Ask") { navigation.destination = .ask }.keyboardShortcut("6")
         }
         CommandMenu("Pendant") {
             Button("Sync Now") {
