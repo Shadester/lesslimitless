@@ -10,8 +10,10 @@ public struct LibraryQuestion {
         public let recordingID: UUID
         public let title: String
         public let startedAt: Date
-        /// The cited line, when the answer gave a time.
+        /// The cited or matching line, when there is one.
         public let segmentID: UUID?
+        /// What matched, for a list of moments.
+        public var excerpt: String?
     }
 
     public struct Answer: Equatable, Sendable {
@@ -42,6 +44,28 @@ public struct LibraryQuestion {
     private static func everything(_ recording: LibraryRecording) -> String {
         ([recording.title, recording.notes, recording.latestSummary?.text ?? ""] + recording.decisions + recording.openQuestions
             + recording.actionItems.map(\.text) + recording.visibleSegments.map(\.text)).joined(separator: "\n").lowercased()
+    }
+
+    /// The lines that match the question best, found on this Mac with nothing sent anywhere. A conversation that
+    /// matches only in its title, notes or summary is listed once, without a line.
+    public static func moments(for question: String, in recordings: [LibraryRecording], limit: Int = 20) -> [Source] {
+        let weights = weights(for: question, in: recordings.map(everything))
+        let found = recordings.flatMap { recording -> [(recording: LibraryRecording, segmentID: UUID?, excerpt: String, score: Double)] in
+            let lines = recording.visibleSegments.map { (recording, Optional($0.id), $0.text, score($0.text, weights)) }
+                .filter { $0.3 > 0 }.sorted { $0.3 > $1.3 }.prefix(3)
+            if !lines.isEmpty { return lines.map { $0 } }
+            let about = [recording.title, recording.notes, recording.latestSummary?.text ?? ""].joined(separator: " ")
+            let total = score(about, weights)
+            return total > 0 ? [(recording, nil, recording.latestSummary?.text ?? recording.notes, total)] : []
+        }
+        // Hits far weaker than the best one are filler words ("the", "about") and would only bury it.
+        let best = found.map(\.score).max() ?? 0
+        return found.filter { $0.score >= best / 2 }
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.recording.startedAt > $1.recording.startedAt }
+            .prefix(limit).enumerated().map { index, hit in
+                Source(id: index + 1, recordingID: hit.recording.id, title: hit.recording.title,
+                       startedAt: hit.recording.startedAt, segmentID: hit.segmentID, excerpt: hit.excerpt)
+            }
     }
 
     /// The most relevant conversations first (newest among equals), as many as fit in `limit` characters.

@@ -863,6 +863,8 @@ struct SettingsView: View {
                                   kind: .executable, detected: settings.detectedExecutable(.codex))
                 }
                 Toggle("Auto-summarize after transcription", isOn: $settings.autoSummarize)
+                Toggle("Write answers on the Ask page", isOn: $settings.askUsesProvider)
+                    .help("Off: Ask lists the matching moments on this Mac. On: the summary provider writes an answer from them.")
             }
             Section("Storage") {
                 LabeledContent("Library", value: "Application Support/LessLimitless")

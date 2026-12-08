@@ -22,6 +22,18 @@ final class LibraryQuestionTests: XCTestCase {
         XCTAssertLessThanOrEqual(LibraryQuestion.context(for: "budget", in: [food, work], limit: 150).picked.count, 1)
     }
 
+    func testMomentsAreTheMatchingLinesWithoutFiller() {
+        let food = recording("Lunch", at: 2_000, line: "the soup was good", summary: "Talked about soup")
+        let work = recording("Planning", at: 1_000, line: "the budget is approved", summary: "Talked about money")
+        let other = recording("Walk", at: 500, line: "the weather", summary: "Talked about rain")
+
+        let moments = LibraryQuestion.moments(for: "about the budget", in: [food, work, other])
+
+        XCTAssertEqual(moments.map(\.recordingID), [work.id])
+        XCTAssertEqual(moments.first?.segmentID, work.transcriptSegments[0].id)
+        XCTAssertTrue(LibraryQuestion.moments(for: "submarine", in: [food, work]).isEmpty)
+    }
+
     func testCitationsResolveToRecordingAndLine() {
         let first = recording("A", at: 0, line: "hello")
         let second = recording("B", at: 0, line: "approved")

@@ -48,6 +48,8 @@ final class AppSettingsController: ObservableObject {
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
     @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
+    /// Off: Ask only lists the moments that match, and sends nothing anywhere.
+    @Published var askUsesProvider: Bool { didSet { defaults.set(askUsesProvider, forKey: Keys.askUsesProvider) } }
     @Published var summaryProviderKind: SummaryProviderKind {
         didSet {
             defaults.set(summaryProviderKind.rawValue, forKey: Keys.summaryProviderKind)
@@ -79,6 +81,7 @@ final class AppSettingsController: ObservableObject {
         static let llmModel = "LessLimitless.llmModel"
         static let autoSummarize = "LessLimitless.autoSummarize"
         static let summaryProviderKind = "LessLimitless.summaryProviderKind"
+        static let askUsesProvider = "LessLimitless.askUsesProvider"
         static let claudeExecutable = "LessLimitless.claudeExecutable"
         static let codexExecutable = "LessLimitless.codexExecutable"
         static let transcriptionMode = "LessLimitless.transcriptionMode"
@@ -114,6 +117,7 @@ final class AppSettingsController: ObservableObject {
         // (llmConfiguration/CLI resolution stays nil otherwise) — so defaulting
         // on costs nothing for an unconfigured install.
         autoSummarize = defaults.object(forKey: Keys.autoSummarize) as? Bool ?? true
+        askUsesProvider = defaults.bool(forKey: Keys.askUsesProvider)
         summaryProviderKind = defaults.string(forKey: Keys.summaryProviderKind).flatMap(SummaryProviderKind.init) ?? .httpEndpoint
         let savedClaude = defaults.string(forKey: Keys.claudeExecutable)
         claudeExecutablePath = (savedClaude?.isEmpty == false ? savedClaude : nil) ?? Self.resolveExecutable("claude") ?? ""
