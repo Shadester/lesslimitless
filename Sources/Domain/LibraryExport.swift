@@ -1,34 +1,65 @@
 import Foundation
 
+/// A section of a recording that can be copied or saved on its own.
+public enum LibraryExportPart: CaseIterable, Identifiable, Sendable {
+    case summary, cleanText, decisions, actionItems, openQuestions, notes, transcript
+
+    public var id: Self { self }
+    public var title: String {
+        switch self {
+        case .summary: "Summary"
+        case .cleanText: "Clean text"
+        case .decisions: "Decisions"
+        case .actionItems: "Action items"
+        case .openQuestions: "Open questions"
+        case .notes: "Notes"
+        case .transcript: "Transcript"
+        }
+    }
+}
+
 public extension LibraryRecording {
     /// A readable Markdown copy: title, when and where, summary, tasks, notes, and the
     /// transcript with timestamps. For pasting into notes, mail or an LLM.
-    func markdown() -> String {
-        var lines = ["# \(title)", ""]
+    func markdown() -> String { export() }
+
+    /// The recording, or just one part of it, under its title and date. `plain` leaves out the Markdown marks;
+    /// `english` takes the translated transcript when there is one.
+    func export(_ only: LibraryExportPart? = nil, plain: Bool = false, english: Bool = false) -> String {
         var meta = [source.displayName, startedAt.formatted(date: .abbreviated, time: .shortened)]
         if let duration { meta.append(Self.clock(duration)) }
         if !tags.isEmpty { meta.append(tags.map { "#\($0.replacingOccurrences(of: " ", with: "-"))" }.joined(separator: " ")) }
-        lines += [meta.joined(separator: " · "), ""]
-        if let summary = latestSummary { lines += ["## Summary", "", summary.text, ""] }
-        if let clean = latestCleanText { lines += ["## Clean text", "", clean.text, ""] }
-        if !decisions.isEmpty { lines += ["## Decisions", ""] + decisions.map { "- \($0)" } + [""] }
-        if !actionItems.isEmpty {
-            lines += ["## Action items", ""]
-            lines += actionItems.map { item in
-                "- [\(item.state == .completed ? "x" : " ")] \(item.text)" + (item.owner.map { " (\($0))" } ?? "")
-            }
-            lines.append("")
-        }
-        if !openQuestions.isEmpty { lines += ["## Open questions", ""] + openQuestions.map { "- \($0)" } + [""] }
-        if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lines += ["## Notes", "", notes, ""] }
-        if !visibleSegments.isEmpty {
-            lines += ["## Transcript", ""]
-            lines += visibleSegments.map { segment in
-                "**\(clockText(atOffset: segment.startTime))** " + (segment.speaker.map { "\(speakerName($0)): " } ?? "") + segment.text
-            }
-            lines.append("")
+        var lines = [plain ? title : "# \(title)", "", meta.joined(separator: " · "), ""]
+        for part in only.map({ [$0] }) ?? LibraryExportPart.allCases {
+            let section = body(of: part, plain: plain, english: english)
+            if !section.isEmpty { lines += [plain ? part.title : "## \(part.title)", ""] + section + [""] }
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Whether there is anything to copy for `part`.
+    func has(_ part: LibraryExportPart) -> Bool { !body(of: part, plain: true, english: false).isEmpty }
+
+    private func body(of part: LibraryExportPart, plain: Bool, english: Bool) -> [String] {
+        switch part {
+        case .summary: return latestSummary.map { [$0.text] } ?? []
+        case .cleanText: return latestCleanText.map { [$0.text] } ?? []
+        case .decisions: return decisions.map { "- \($0)" }
+        case .actionItems:
+            return actionItems.map { item in
+                "- [\(item.state == .completed ? "x" : " ")] \(item.text)" + (item.owner.map { " (\($0))" } ?? "")
+                    + (item.dueDate.map { ", due \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "")
+            }
+        case .openQuestions: return openQuestions.map { "- \($0)" }
+        case .notes: return notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [notes]
+        case .transcript:
+            let segments = english && !englishSegments.isEmpty
+                ? englishSegments.filter { !hiddenSegmentIDs.contains($0.id) } : visibleSegments
+            return segments.map { segment in
+                let time = clockText(atOffset: segment.startTime)
+                return (plain ? time : "**\(time)**") + " " + (segment.speaker.map { "\(speakerName($0)): " } ?? "") + segment.text
+            }
+        }
     }
 
     private static func clock(_ seconds: TimeInterval) -> String {

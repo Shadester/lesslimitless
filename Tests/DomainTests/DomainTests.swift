@@ -559,6 +559,21 @@ final class ActionItemTests: XCTestCase {
         XCTAssertEqual(result.last?.state, .completed)
     }
 
+    func testExportingOnePartLeavesTheRestOut() {
+        let recording = LibraryRecording(title: "Budget", source: .systemAudio, notes: "private",
+                                         transcriptSegments: [TranscriptSegment(startTime: 0, endTime: 1, text: "hello")],
+                                         actionItems: [ActionItem(text: "Send budget")])
+
+        let tasks = recording.export(.actionItems, plain: true)
+
+        XCTAssertTrue(tasks.hasPrefix("Budget\n"))
+        XCTAssertTrue(tasks.contains("Action items\n\n- [ ] Send budget"))
+        XCTAssertFalse(tasks.contains("private"))
+        XCTAssertFalse(tasks.contains("hello"))
+        XCTAssertFalse(recording.export(plain: true).contains("**"))
+        XCTAssertFalse(recording.has(.summary))
+    }
+
     func testTaskSentToRemindersSurvivesResummarizing() {
         var sent = ActionItem(text: "Call Kim")
         sent.markSentToReminders()

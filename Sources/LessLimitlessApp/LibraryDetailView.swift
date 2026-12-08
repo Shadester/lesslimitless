@@ -70,9 +70,9 @@ struct LibraryDetailView: View {
     @ViewBuilder
     private var overviewTab: some View {
         if let summary = draft.latestSummary { summaryCard(summary) }
-        if !draft.decisions.isEmpty { listCard("Decisions", draft.decisions) }
+        if !draft.decisions.isEmpty { listCard(.decisions, draft.decisions) }
         if !draft.actionItems.isEmpty { actionItemsCard }
-        if !draft.openQuestions.isEmpty { listCard("Open questions", draft.openQuestions) }
+        if !draft.openQuestions.isEmpty { listCard(.openQuestions, draft.openQuestions) }
         if draft.latestSummary == nil {
             Text(draft.transcriptSegments.isEmpty
                  ? "Nothing to summarize until the recording is transcribed."
@@ -170,8 +170,27 @@ struct LibraryDetailView: View {
                 }
                 .help("Share this recording as text")
                 Menu {
-                    Section("Copy") {
-                        Button("Copy as Markdown") { copyMarkdown() }
+                    Menu("Copy") {
+                        Button("Everything (Markdown)") { copyMarkdown() }
+                        Divider()
+                        ForEach(LibraryExportPart.allCases.filter(draft.has)) { part in
+                            Button(part.title) { copy(part) }
+                        }
+                    }
+                    Menu("Save to File") {
+                        Button("Everything…") { save(nil) }
+                        Divider()
+                        ForEach(LibraryExportPart.allCases.filter(draft.has)) { part in
+                            Button("\(part.title)…") { save(part) }
+                        }
+                    }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.down")
+                        .labelStyle(.titleAndIcon)
+                }
+                .help("Copy or save the whole recording, or one part of it")
+                Menu {
+                    Section {
                         Button("Show Audio in Finder") { showInFinder() }
                             .disabled(draft.mediaRelativePath == nil)
                     }
@@ -371,7 +390,11 @@ struct LibraryDetailView: View {
 
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Notes").font(.headline)
+            HStack {
+                Text("Notes").font(.headline)
+                Spacer()
+                if draft.has(.notes) { copyButton(.notes) }
+            }
             Text("Also given to the summary, so write who is speaking or how names are spelled.").font(.caption).foregroundStyle(.secondary)
             TextField("Tags (comma-separated)", text: Binding(
                 get: { draft.tags.joined(separator: ", ") },
@@ -395,6 +418,7 @@ struct LibraryDetailView: View {
                 Text("Summary").font(.headline)
                 Spacer()
                 if !editingSummary {
+                    copyButton(.summary)
                     Button("Edit", systemImage: "pencil") {
                         summaryDraft = summary.text
                         editingSummary = true
@@ -530,9 +554,13 @@ struct LibraryDetailView: View {
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func listCard(_ title: String, _ items: [String]) -> some View {
+    private func listCard(_ part: LibraryExportPart, _ items: [String]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.headline)
+            HStack {
+                Text(part.title).font(.headline)
+                Spacer()
+                copyButton(part)
+            }
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 Label { Text(item).textSelection(.enabled) } icon: { Image(systemName: "circle.fill").font(.system(size: 5)) }
             }
@@ -544,7 +572,11 @@ struct LibraryDetailView: View {
 
     private var actionItemsCard: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Action items").font(.headline)
+            HStack {
+                Text("Action items").font(.headline)
+                Spacer()
+                copyButton(.actionItems)
+            }
             ForEach(draft.actionItems) { item in
                 let line = draft.visibleSegments.first { $0.id == item.sourceSegmentID }?.id
                 TaskRow(task: item, recording: nil, showSource: line.map { id in { tab = .transcript; jumpTarget = id } })
@@ -570,6 +602,8 @@ struct LibraryDetailView: View {
             if !draft.hiddenSegmentIDs.isEmpty {
                 Toggle("Show \(draft.hiddenSegmentIDs.count) hidden", isOn: $showHidden).toggleStyle(.button).controlSize(.small)
             }
+            Spacer()
+            if !draft.transcriptSegments.isEmpty { copyButton(.transcript) }
         }
         if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
             Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
@@ -797,8 +831,25 @@ struct LibraryDetailView: View {
     }
 
     private func copyMarkdown() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(draft.markdown(), forType: .string)
+        Exporting.copy(draft.markdown())
+    }
+
+    /// One part as plain text, so it reads well pasted into a message.
+    private func copy(_ part: LibraryExportPart) {
+        Exporting.copy(draft.export(part, plain: true, english: showEnglish))
+    }
+
+    private func save(_ part: LibraryExportPart?) {
+        Exporting.save(name: part.map { "\(draft.title) - \($0.title)" } ?? draft.title) { plain in
+            draft.export(part, plain: plain, english: showEnglish)
+        }
+    }
+
+    private func copyButton(_ part: LibraryExportPart) -> some View {
+        Button("Copy", systemImage: "doc.on.doc") { copy(part) }
+            .buttonStyle(.borderless)
+            .labelStyle(.titleAndIcon)
+            .help("Copy \(part.title.lowercased()) as text")
     }
 
     private func showInFinder() {

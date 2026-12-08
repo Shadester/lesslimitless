@@ -27,7 +27,8 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 - 🧹 **Hallucination filters**: stock subtitle credits, repeated phrases, wrong-script gibberish and long unvoiced runs are dropped.
 - 🗣️ **Speakers**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Click a speaker at the top of the recording to rename them.
 - 🙈 **Hide and delete lines**: hide a line, or delete it for real. In **Select** mode, click or shift-click lines and use the right-click menu.
-- 📝 **Summaries**: title, decisions, action items (owner, due date and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Right-click a task to add it to Reminders. Long recordings are summarized in parts and merged.
+- 📝 **Summaries**: title, decisions, action items (owner, due date and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Right-click a task to add it to Reminders.
+- 📤 **Export**: copy the summary, tasks, transcript or any other part on its own, or save it as Markdown or plain text. Long recordings are summarized in parts and merged.
 - ✍️ **Write Cleanly**: rewrites a transcript as readable, correct text in the recording's language. The result is an editable card with a Copy button. The transcript stays as it is.
 - 🗂️ **Library and search**: notes, tags, tabs per recording (Transcript, Summary, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.
 - 🗓️ **Day recap**: **Recap** in the Day view sums up that day from its conversation summaries.

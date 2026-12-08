@@ -682,6 +682,12 @@ struct TasksView: View {
             }
             .toolbar {
                 ToolbarItem {
+                    Button("Copy Open Tasks", systemImage: "doc.on.doc") {
+                        Exporting.copy(open.map { "- \($0.text)" + ($0.owner.map { " (\($0))" } ?? "") }.joined(separator: "\n"))
+                    }
+                    .disabled(open.isEmpty)
+                }
+                ToolbarItem {
                     Button("Clear Completed", systemImage: "trash") { confirmingClear = true }
                         .disabled(completed.isEmpty)
                 }
