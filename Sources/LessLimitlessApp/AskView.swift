@@ -2,7 +2,7 @@ import Domain
 import PendantKit
 import SwiftUI
 
-/// One question about the whole library: the matching moments, or (if turned on in Settings) an answer written by
+/// One question about the whole library: the matching moments, or (if AI is turned on in Settings) an answer written by
 /// the summary provider with links to where it came from.
 struct AskView: View {
     @EnvironmentObject private var library: LibraryController
@@ -19,15 +19,6 @@ struct AskView: View {
             && (!settings.askUsesProvider || settings.summaryBackend != nil)
     }
 
-    private var privacyNote: String {
-        if !settings.askUsesProvider { return "Searches on this Mac. For written answers, turn them on in Settings." }
-        if settings.summaryBackend == nil { return "Set up a summary provider in Settings to ask questions." }
-        let destination = settings.summaryPrivacyStatus.text
-        return destination == "Local only"
-            ? "The text stays on this Mac."
-            : "Summaries, notes and matching transcript lines are sent to your summary provider (\(destination))."
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -40,7 +31,7 @@ struct AskView: View {
                         if isAsking { ProgressView().controlSize(.small) }
                         Button(settings.askUsesProvider ? "Ask" : "Find", action: ask).disabled(!canAsk)
                     }
-                    Text(privacyNote).font(.caption).foregroundStyle(.secondary)
+                    Text(settings.askExplanation).font(.caption).foregroundStyle(.secondary)
                     if let message { Text(message).foregroundStyle(.secondary) }
                     ForEach(moments) { moment in
                         NavigationLink(value: TaskSource(recordingID: moment.recordingID, segmentID: moment.segmentID)) {

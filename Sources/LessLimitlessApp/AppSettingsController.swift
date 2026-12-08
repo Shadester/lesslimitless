@@ -217,22 +217,32 @@ final class AppSettingsController: ObservableObject {
         }
     }
 
+    /// Who the summary provider sends text to, or nil when it stays on this Mac (or none is set up).
+    var summaryDestination: String? {
+        guard summaryBackend != nil else { return nil }
+        switch summaryProviderKind {
+        case .httpEndpoint:
+            let host = URL(string: llmEndpoint)?.host?.lowercased() ?? ""
+            return OptionalLLMProvider.isLoopback(host) ? nil : host
+        case .claudeCLI: return "Anthropic"
+        case .codexCLI: return "OpenAI"
+        }
+    }
+
+    /// What turning on AI answers on the Ask page means with the current provider; shown in Settings and on that page.
+    var askExplanation: String {
+        guard askUsesProvider else { return "Ask only searches your library on this Mac. No AI is used and nothing is sent." }
+        guard summaryBackend != nil else { return "Set up a summary provider in Settings to get AI answers." }
+        guard let destination = summaryDestination else { return "A language model on this Mac writes the answer. Nothing leaves this Mac." }
+        return "Your question, and the summaries, notes and transcript lines that may answer it, are sent to \(destination)."
+    }
+
     /// What the sidebar footer says about where transcript text can go. Audio and
     /// transcription stay on the Mac unless Online transcription is on; summaries
     /// can only go to the configured provider.
     /// Where transcript text can go (to the summary provider), for the confirmations that send text and the conversation finder.
     var summaryPrivacyStatus: (text: String, symbol: String) {
-        let local = (text: "Local only", symbol: "lock.fill")
-        guard summaryBackend != nil else { return local }
-        let destination: String
-        switch summaryProviderKind {
-        case .httpEndpoint:
-            let host = URL(string: llmEndpoint)?.host?.lowercased() ?? ""
-            if OptionalLLMProvider.isLoopback(host) { return local }
-            destination = host
-        case .claudeCLI: destination = "Anthropic"
-        case .codexCLI: destination = "OpenAI"
-        }
+        guard let destination = summaryDestination else { return (text: "Local only", symbol: "lock.fill") }
         let text = autoSummarize ? "Summaries sent to \(destination)" : "Summaries sent to \(destination) on request"
         return (text, "icloud.and.arrow.up")
     }

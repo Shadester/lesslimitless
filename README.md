@@ -31,7 +31,7 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 - ✍️ **Write Cleanly**: rewrites a transcript as readable, correct text in the recording's language. The result is an editable card with a Copy button. The transcript stays as it is.
 - 🗂️ **Library and search**: notes, tags, tabs per recording (Transcript, Summary, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.
 - 🗓️ **Day recap**: **Recap** in the Day view sums up that day from its conversation summaries.
-- 💬 **Ask** (⌘6): find the moments that match your words, searched on your Mac. Optionally (Settings) have the summary provider write an answer with links to where it was said.
+- 💬 **Ask** (⌘6): find the moments that match your words, searched on your Mac. Turn on **Use AI to answer on the Ask page** in Settings to get a written answer with links to where it was said.
 - 🎧 **Mac capture**: ScreenCaptureKit system or per-app audio plus optional microphone, as recoverable CAF segments, mixed into one file for playback and transcription.
 - 🤖 **LLM-friendly CLI**: `lesslimitless` searches and edits the library as JSON, and ships with a Claude Code skill.
 - 🔌 **Optional LLM providers**: `claude` CLI, `codex` CLI, or an OpenAI-compatible HTTP endpoint (text only).
