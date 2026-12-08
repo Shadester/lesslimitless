@@ -28,6 +28,8 @@
     <string>Less Limitless uses Bluetooth to connect directly to your pendant and copy recordings to this Mac.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Less Limitless will use the microphone only when you explicitly start a Mac recording with microphone capture enabled.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>Less Limitless adds a task to Reminders when you choose Add to Reminders.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Less Limitless uses Screen Recording permission only when you explicitly capture local system or application audio.</string>
     <key>SUFeedURL</key>

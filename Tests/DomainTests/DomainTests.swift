@@ -559,6 +559,15 @@ final class ActionItemTests: XCTestCase {
         XCTAssertEqual(result.last?.state, .completed)
     }
 
+    func testTaskSentToRemindersSurvivesResummarizing() {
+        var sent = ActionItem(text: "Call Kim")
+        sent.markSentToReminders()
+
+        let result = [sent].resummarized(with: [ActionItem(text: "Call Kim")])
+
+        XCTAssertEqual(result, [sent])
+    }
+
     func testActionItemTimeStampFindsItsLine() {
         let first = TranscriptSegment(startTime: 0, endTime: 5, text: "hello")
         let later = TranscriptSegment(startTime: 90, endTime: 95, text: "I will send it")

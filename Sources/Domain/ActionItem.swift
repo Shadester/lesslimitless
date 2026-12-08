@@ -16,6 +16,8 @@ public struct ActionItem: Identifiable, Codable, Hashable, Sendable {
     public var sourceSegmentID: UUID?
     /// Set once the user owns the item (added or edited it): the text before the first edit.
     public var editedFrom: String?
+    /// Set once it has been copied to the Reminders app, so it is not added twice.
+    public var sentToReminders: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -25,7 +27,8 @@ public struct ActionItem: Identifiable, Codable, Hashable, Sendable {
         state: ActionItemState = .open,
         recordingID: UUID? = nil,
         sourceSegmentID: UUID? = nil,
-        editedFrom: String? = nil
+        editedFrom: String? = nil,
+        sentToReminders: Bool? = nil
     ) {
         self.id = id
         self.text = text
@@ -35,6 +38,13 @@ public struct ActionItem: Identifiable, Codable, Hashable, Sendable {
         self.recordingID = recordingID
         self.sourceSegmentID = sourceSegmentID
         self.editedFrom = editedFrom
+        self.sentToReminders = sentToReminders
+    }
+
+    /// Marking it also makes it the user's own, so summarizing again keeps it (and the mark).
+    public mutating func markSentToReminders() {
+        editedFrom = editedFrom ?? text
+        sentToReminders = true
     }
 
     public mutating func edit(text newText: String) {

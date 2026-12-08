@@ -851,6 +851,14 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    func addToReminders(_ item: ActionItem) async throws {
+        try await Reminders.add(item, from: recordings.first { $0.id == item.recordingID })
+        await updateActionItems(owning: item) { items in
+            guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+            items[index].markSentToReminders()
+        }
+    }
+
     func deleteActionItem(_ item: ActionItem) async {
         await updateActionItems(owning: item) { $0.removeAll { $0.id == item.id } }
     }
@@ -1107,7 +1115,7 @@ extension LibraryController {
         let allTranscribed = chosen.allSatisfy { $0.processingState == .ready }
         let transcript = zip(chosen, [0.0] + plan.offsets).flatMap { recording, offset in recording.transcriptSegments.shifted(by: offset) }
         let items = chosen.flatMap(\.actionItems).map {
-            ActionItem(id: $0.id, text: $0.text, owner: $0.owner, dueDate: $0.dueDate, state: $0.state, recordingID: first.id, sourceSegmentID: $0.sourceSegmentID, editedFrom: $0.editedFrom)
+            ActionItem(id: $0.id, text: $0.text, owner: $0.owner, dueDate: $0.dueDate, state: $0.state, recordingID: first.id, sourceSegmentID: $0.sourceSegmentID, editedFrom: $0.editedFrom, sentToReminders: $0.sentToReminders)
         }
         let notes = chosen.map(\.notes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         var tags: [String] = []

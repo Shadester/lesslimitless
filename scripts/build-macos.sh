@@ -188,10 +188,10 @@ fi
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   for target in "${SIGN_TARGETS[@]}"; do codesign --force --preserve-metadata=entitlements --sign - "$target"; done
-  codesign --force --sign - "$APP"
+  codesign --force --entitlements "$ROOT/Resources/LessLimitless.entitlements" --sign - "$APP"
 else
   for target in "${SIGN_TARGETS[@]}"; do codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$target"; done
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+  codesign --force --options runtime --timestamp --entitlements "$ROOT/Resources/LessLimitless.entitlements" --sign "$SIGN_IDENTITY" "$APP"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 

@@ -713,6 +713,7 @@ struct TaskRow: View {
     @State private var isEditing = false
     @State private var text = ""
     @FocusState private var fieldFocused: Bool
+    @State private var remindersProblem: String?
 
     private var isCompleted: Bool { task.state == .completed }
 
@@ -743,6 +744,7 @@ struct TaskRow: View {
                             .foregroundStyle(!isCompleted && due < Calendar.current.startOfDay(for: .now) ? Color.red : Color.secondary)
                     }
                     if let owner = task.owner { Text(owner) }
+                    if task.sentToReminders == true { Label("In Reminders", systemImage: "bell") }
                     if let showSource { Button("Show in transcript", action: showSource).buttonStyle(.link) }
                     if let recording {
                         NavigationLink(value: TaskSource(recordingID: recording.id, segmentID: task.sourceSegmentID)) {
@@ -756,7 +758,18 @@ struct TaskRow: View {
         .padding(.vertical, 5)
         .contextMenu {
             Button("Edit", action: beginEdit)
+            Button("Add to Reminders") {
+                Task {
+                    do { try await library.addToReminders(task) }
+                    catch { remindersProblem = error.localizedDescription }
+                }
+            }
+            .disabled(task.sentToReminders == true)
             Button("Delete", role: .destructive) { Task { await library.deleteActionItem(task) } }
+        }
+        .alert("Could not add to Reminders", isPresented: Binding(get: { remindersProblem != nil }, set: { if !$0 { remindersProblem = nil } })) {
+        } message: {
+            Text(remindersProblem ?? "")
         }
     }
 
