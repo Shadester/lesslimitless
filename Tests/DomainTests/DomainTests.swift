@@ -537,3 +537,38 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(legacy.transcriptSegments.map(\.text), ["Hej"])
     }
 }
+
+final class ActionItemTests: XCTestCase {
+    func testOldJSONDecodesWithoutSourceOrEditFields() throws {
+        let json = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","text":"Ship","state":"open"}"#
+        let item = try JSONDecoder().decode(ActionItem.self, from: Data(json.utf8))
+        XCTAssertNil(item.sourceSegmentID)
+        XCTAssertNil(item.editedFrom)
+    }
+
+    func testResummarizingKeepsEditsAndCompletion() {
+        var edited = ActionItem(text: "Send report")
+        edited.edit(text: "Send the report to Kim")
+        edited.edit(text: "Send the Q3 report to Kim")
+        let done = ActionItem(text: "Book room", state: .completed)
+        let dropped = ActionItem(text: "No longer found")
+
+        let result = [edited, done, dropped].resummarized(with: [ActionItem(text: "send report"), ActionItem(text: "Book room")])
+
+        XCTAssertEqual(result.map(\.text), ["Send the Q3 report to Kim", "Book room"])
+        XCTAssertEqual(result.last?.state, .completed)
+    }
+
+    func testActionItemTimeStampFindsItsLine() {
+        let first = TranscriptSegment(startTime: 0, endTime: 5, text: "hello")
+        let later = TranscriptSegment(startTime: 90, endTime: 95, text: "I will send it")
+        let recording = LibraryRecording(title: "t", source: .systemAudio, startedAt: Date(timeIntervalSince1970: 0), transcriptSegments: [first, later])
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+
+        let parsed = RecordingSummary.parse(#"{"summary":"s","actionItems":[{"text":"send","at":"[00:01]"}]}"#)
+
+        XCTAssertEqual(recording.segmentID(atClock: parsed.actionItems[0].at, calendar: calendar), later.id)
+        XCTAssertNil(recording.segmentID(atClock: "23:59", calendar: calendar))
+    }
+}

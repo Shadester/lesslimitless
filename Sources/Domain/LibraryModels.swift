@@ -207,6 +207,13 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         return seconds ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", h, m)
     }
 
+    /// The first visible line stamped `stamp` ("14:32", with or without brackets), as the summarizer saw it.
+    // ponytail: minute precision, so playback can start up to a minute early.
+    public func segmentID(atClock stamp: String?, calendar: Calendar = .current) -> UUID? {
+        guard let stamp = stamp?.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")) else { return nil }
+        return visibleSegments.first { clockText(atOffset: $0.startTime, seconds: false, calendar: calendar) == stamp }?.id
+    }
+
     /// The transcript without the lines the user hid.
     public var visibleSegments: [TranscriptSegment] { transcriptSegments.filter { !hiddenSegmentIDs.contains($0.id) } }
 

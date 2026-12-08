@@ -17,6 +17,8 @@ struct LibraryDetailView: View {
     /// The selected transcript lines, the one clicked last (where a Shift-click range starts), and lines waiting for the user to confirm deleting them.
     @State private var selectedLines: Set<UUID> = []
     @State private var anchorLine: UUID?
+    /// A transcript line to select, scroll to and cue, from a task's "where was this said".
+    @State private var jumpTarget: UUID?
     @State private var pendingDelete: Set<UUID> = []
     @State private var editingSummary = false
     @State private var summaryDraft = ""
@@ -44,9 +46,10 @@ struct LibraryDetailView: View {
         return (index > 0 ? pendant[index - 1] : nil, index + 1 < pendant.count ? pendant[index + 1] : nil)
     }
 
-    init(recording: LibraryRecording) {
+    init(recording: LibraryRecording, jumpTo: UUID? = nil) {
         _draft = State(initialValue: recording)
-        _tab = State(initialValue: recording.latestSummary == nil ? .transcript : .overview)
+        _jumpTarget = State(initialValue: jumpTo)
+        _tab = State(initialValue: jumpTo != nil || recording.latestSummary == nil ? .transcript : .overview)
         _baseline = State(initialValue: RecordingEdits(recording))
     }
 
@@ -129,14 +132,17 @@ struct LibraryDetailView: View {
     }
 
     private var page: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                if let activity { activityBanner(activity) }
-                tabPicker
-                tabContent
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    header
+                    if let activity { activityBanner(activity) }
+                    tabPicker
+                    tabContent
+                }
+                .padding()
             }
-            .padding()
+            .task(id: jumpTarget) { await jump(with: proxy) }
         }
         .onDeleteCommand { if !selectedLines.isEmpty { pendingDelete = selectedLines } }
         .onExitCommand { selectedLines = [] }
@@ -539,7 +545,10 @@ struct LibraryDetailView: View {
     private var actionItemsCard: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Action items").font(.headline)
-            ForEach(draft.actionItems) { TaskRow(task: $0, recording: nil) }
+            ForEach(draft.actionItems) { item in
+                let line = draft.visibleSegments.first { $0.id == item.sourceSegmentID }?.id
+                TaskRow(task: item, recording: nil, showSource: line.map { id in { tab = .transcript; jumpTarget = id } })
+            }
         }
         .padding()
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
@@ -580,6 +589,20 @@ struct LibraryDetailView: View {
     private var displayedSegments: [TranscriptSegment] {
         (showEnglish && !draft.englishSegments.isEmpty ? draft.englishSegments : draft.transcriptSegments)
             .filter { showHidden || !draft.hiddenSegmentIDs.contains($0.id) }
+    }
+
+    private func jump(with proxy: ScrollViewProxy) async {
+        guard let id = jumpTarget, let line = draft.transcriptSegments.first(where: { $0.id == id }) else { return }
+        selectedLines = [id]
+        anchorLine = id
+        // The transcript rows and the audio both appear shortly after the page does.
+        for _ in 0..<20 {
+            try? await Task.sleep(for: .milliseconds(100))
+            if playback.isReady || draft.mediaRelativePath == nil { break }
+        }
+        playback.seek(to: line.startTime)
+        withAnimation { proxy.scrollTo(id, anchor: .center) }
+        jumpTarget = nil
     }
 
     /// A click selects the line (and plays from it). Shift-click selects everything from the last clicked line; Cmd-click adds or removes one.

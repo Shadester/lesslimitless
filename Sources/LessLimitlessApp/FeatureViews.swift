@@ -369,6 +369,7 @@ private struct StatusBadge: View {
 
 struct RecordView: View {
     @EnvironmentObject private var library: LibraryController
+    @EnvironmentObject private var settings: AppSettingsController
     @StateObject private var capture = MacAudioCaptureService()
     @State private var selectedApplication: MacAudioCaptureApplication?
     @State private var captureSystemAudio = true
@@ -423,7 +424,10 @@ struct RecordView: View {
         .task { await capture.refreshEligibleApplications() }
         .onAppear {
             capture.onRecordingFinished = { directory, request in
-                Task { await library.registerCapture(directory: directory, request: request) }
+                Task {
+                    await library.registerCapture(directory: directory, request: request)
+                    await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                }
             }
         }
     }
@@ -671,9 +675,9 @@ struct TasksView: View {
                 }
             }
             .navigationTitle("Tasks")
-            .navigationDestination(for: UUID.self) { id in
-                if let recording = library.recordings.first(where: { $0.id == id }) {
-                    LibraryDetailView(recording: recording)
+            .navigationDestination(for: TaskSource.self) { source in
+                if let recording = library.recordings.first(where: { $0.id == source.recordingID }) {
+                    LibraryDetailView(recording: recording, jumpTo: source.segmentID)
                 }
             }
             .toolbar {
@@ -693,11 +697,19 @@ struct TasksView: View {
     }
 }
 
+/// Where a task was said, for navigating there.
+struct TaskSource: Hashable {
+    let recordingID: UUID
+    let segmentID: UUID?
+}
+
 /// One action item: tick it, double-click to edit, jump to its recording, or delete it.
 struct TaskRow: View {
     @EnvironmentObject private var library: LibraryController
     let task: ActionItem
     let recording: LibraryRecording?
+    /// Set on the recording's own page, where the line is a tab away rather than a navigation.
+    var showSource: (() -> Void)?
     @State private var isEditing = false
     @State private var text = ""
     @FocusState private var fieldFocused: Bool
@@ -726,9 +738,14 @@ struct TaskRow: View {
                         .onTapGesture(count: 2, perform: beginEdit)
                 }
                 HStack(spacing: 6) {
+                    if let due = task.dueDate {
+                        Text("Due \(due.formatted(date: .abbreviated, time: .omitted))")
+                            .foregroundStyle(!isCompleted && due < Calendar.current.startOfDay(for: .now) ? Color.red : Color.secondary)
+                    }
                     if let owner = task.owner { Text(owner) }
+                    if let showSource { Button("Show in transcript", action: showSource).buttonStyle(.link) }
                     if let recording {
-                        NavigationLink(value: recording.id) {
+                        NavigationLink(value: TaskSource(recordingID: recording.id, segmentID: task.sourceSegmentID)) {
                             Text("\(recording.title) · \(recording.startedAt.formatted(date: .abbreviated, time: .shortened))")
                         }.buttonStyle(.plain)
                     }

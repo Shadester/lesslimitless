@@ -27,7 +27,7 @@ The app must remain useful with no account, no subscription, and no network conn
 - **Pendant:** bounded BLE protobuf framing, fragment reassembly, raw page vault, hash verification, durable page ledger, session assembly, libopus decode, WAV export. Synced pendant recordings register in the library automatically, and a growing encounter updates in place. Encounters match by any page.
 - **Pendant UX:** one Sync button with raw steps under Advanced, live sync progress, the pendant's own storage and listening state, collapsible help, and a setting for how much silence starts a new recording.
 - **Pendant erase:** optional "free pendant storage after a sync" setting, using a stored-page ACK tracker. This replaces the earlier "never erase automatically" rule. Deleting a pendant recording is permanent, and the deletion registry stops pages the pendant re-sends from being decoded again.
-- **Mac capture:** ScreenCaptureKit app/system audio, optional AVAudioEngine microphone, segmented CAF, M4A finalization, playback. The Record tab is hidden unless Mac recording is enabled in Settings.
+- **Mac capture:** ScreenCaptureKit app/system audio, optional AVAudioEngine microphone, segmented CAF, M4A finalization with microphone and system audio mixed, playback. The Record tab is hidden unless Mac recording is enabled in Settings.
 - **Transcription:** whisper.cpp runner with timeout/cancellation. Models download on demand with checksums (no bundled model; `large-v3-turbo` replaced `medium`). Hallucination loops are collapsed, and optional VAD is available but unbundled. Apple Speech was tried and reverted. Pendant syncs transcribe and summarize automatically.
 - **Summaries:** OpenAI-compatible HTTP provider, plus Claude and Codex CLI backends. The sidebar privacy label follows the provider. Action items are extracted into a Tasks tab (open/completed, edit, delete, clear completed, link to recording).
 - **Library:** JSON store, notes, tags, token search, sort, hide-empty-transcripts, multi-select.
@@ -51,7 +51,6 @@ The app must remain useful with no account, no subscription, and no network conn
 - Library filters by date, source, transcription state, tag, or people. Only sort and hide-empty exist.
 - SQLite/FTS5. Persistence is still atomic JSON.
 - Persistent job queue, long-audio chunking with overlap.
-- Mic + system audio mixing. The tracks are recorded separately.
 - App Sandbox entitlements, privacy report, external-processing audit history.
 - Retention policies, updater, license decision, accessibility pass.
 
@@ -380,7 +379,7 @@ Speaker diarization is done by FluidAudio on the Mac (labels "Speaker 1", "Speak
 - Validate URL scheme/host; do not force-unwrap URLs.
 - Store bearer tokens in Keychain.
 - Show exactly what content will be sent and whether audio is ever included. MVP sends text only.
-- Make each generation action explicit by default; an automation toggle may be added later.
+- Summaries run automatically after transcription when a provider is set up; a setting turns this off. Other generation actions are explicit.
 - Redact transcript content and tokens from logs.
 - Block known Limitless domains and do not ship a Limitless provider adapter.
 
@@ -440,10 +439,10 @@ Speaker diarization is done by FluidAudio on the Mac (labels "Speaker 1", "Speak
 - Pendant exports now register in the library automatically, with opt-in post-sync storage freeing.
 - Remaining: verify on actual device data.
 
-### Phase 2 — Mac capture — **implemented; mixing and validation pending**
+### Phase 2 — Mac capture — **implemented; validation pending**
 
 - Screen/system/app capture, optional microphone track, segmented CAF recovery, M4A finalization, library registration, and playback controls are implemented.
-- Record tab is optional (Settings). Remaining: real permission, device-change, long-recording, and audio-quality validation; microphone/screen mixing is not yet implemented.
+- Record tab is optional (Settings). Remaining: real permission, device-change, long-recording, and audio-quality validation.
 
 ### Phase 3 — Local transcription and search — **implemented; job queue, chunking and filters pending**
 

@@ -27,10 +27,10 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 - 🧹 **Hallucination filters**: stock subtitle credits, repeated phrases, wrong-script gibberish and long unvoiced runs are dropped.
 - 🗣️ **Speakers**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Click a speaker at the top of the recording to rename them.
 - 🙈 **Hide and delete lines**: hide a line, or delete it for real. In **Select** mode, click or shift-click lines and use the right-click menu.
-- 📝 **Summaries**: title, decisions, action items (owner and due date), open questions. Long recordings are summarized in parts and merged.
+- 📝 **Summaries**: title, decisions, action items (owner, due date and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Long recordings are summarized in parts and merged.
 - ✍️ **Write Cleanly**: rewrites a transcript as readable, correct text in the recording's language. The result is an editable card with a Copy button. The transcript stays as it is.
 - 🗂️ **Library and search**: notes, tags, tabs per recording (Transcript, Summary, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.
-- 🎧 **Mac capture**: ScreenCaptureKit system or per-app audio plus optional microphone, as recoverable CAF segments.
+- 🎧 **Mac capture**: ScreenCaptureKit system or per-app audio plus optional microphone, as recoverable CAF segments, mixed into one file for playback and transcription.
 - 🤖 **LLM-friendly CLI**: `lesslimitless` searches and edits the library as JSON, and ships with a Claude Code skill.
 - 🔌 **Optional LLM providers**: `claude` CLI, `codex` CLI, or an OpenAI-compatible HTTP endpoint (text only).
 
@@ -107,9 +107,9 @@ To notarize, create an `xcrun notarytool` Keychain profile first, then add `--no
 1. Open the app and grant Bluetooth access.
 2. Press **Sync** next to the pendant. Pages are stored and grouped into recordings.
 3. Open **Day** (⌘5) or the Library. Cut the day into conversations, and hide or delete lines you do not want.
-4. Open a recording and run **Transcribe**. Speakers and times are added.
-5. Rename speakers at the top. Run **Summarize** and, if you want, **Write Cleanly**.
-6. In **Settings**, choose a summary provider and whether to free pendant storage after a sync.
+4. Transcription starts by itself once a model is downloaded. Speakers and times are added.
+5. Rename speakers at the top. If a summary provider is set up, summaries follow transcription automatically. **Write Cleanly** is on request.
+6. In **Settings**, choose a summary provider, turn automatic summaries on or off, and choose whether to free pendant storage after a sync.
 
 ## GitHub Actions releases
 
@@ -173,10 +173,10 @@ Light colors, reset and pairing: [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWAR
 
 ## Limitations
 
-- Mac capture microphone and screen tracks are not mixed into one track.
+- Mac capture mixes microphone and system audio without echo cancellation; use headphones to avoid doubled speech.
 - Raw Opus without packet boundaries is deliberately not decoded. Guessing can corrupt audio.
 - Very quiet background music can still produce junk lines. Hide or delete them.
-- Merging across recordings from the Day view and playback from the lane are not built yet.
+- Merging across recordings from the Day view is not built yet.
 
 ## Contributing
 

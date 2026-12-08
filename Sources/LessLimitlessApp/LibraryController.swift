@@ -737,17 +737,10 @@ final class LibraryController: ObservableObject {
                 latest.decisions = parsed.decisions
                 latest.openQuestions = parsed.openQuestions
                 latest.adoptSpeakerNames(parsed.speakers)
-                // Re-summarizing (manual re-click, or after a re-transcribe) reruns this
-                // whole method, so a naive replace would reset every item back to .open.
-                // Carry over completion by matching normalized text against the previous
-                // action items rather than discarding state the user already set.
-                let previouslyCompleted = Set(
-                    latest.actionItems.filter { $0.state == .completed }.map { Self.normalizedActionItemText($0.text) }
-                )
-                latest.actionItems = parsed.actionItems.map { item in
-                    let state: ActionItemState = previouslyCompleted.contains(Self.normalizedActionItemText(item.text)) ? .completed : .open
-                    return ActionItem(text: item.text, owner: item.owner, dueDate: item.dueDate, state: state, recordingID: latest.id)
-                }
+                latest.actionItems = latest.actionItems.resummarized(with: parsed.actionItems.map { item in
+                    ActionItem(text: item.text, owner: item.owner, dueDate: item.dueDate, recordingID: latest.id,
+                               sourceSegmentID: latest.segmentID(atClock: item.at))
+                })
                 if let title = parsed.title, latest.hasGeneratedTitle {
                     latest.title = String(title.prefix(80))
                 }
@@ -830,12 +823,10 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    /// Re-summarizing a recording regenerates its items from scratch, so manual edits
-    /// and deletions are lost then; only completed state is carried over (by text).
     func editActionItem(_ item: ActionItem, text: String) async {
         await updateActionItems(owning: item) { items in
             guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
-            items[index].text = text
+            items[index].edit(text: text)
         }
     }
 
@@ -849,10 +840,6 @@ final class LibraryController: ObservableObject {
                 $0.actionItems.removeAll { $0.state == .completed }
             }
         }
-    }
-
-    private static func normalizedActionItemText(_ text: String) -> String {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     /// Pendant clocks read ~0 for pages recorded before the device was ever paired/synced.
@@ -1099,7 +1086,7 @@ extension LibraryController {
         let allTranscribed = chosen.allSatisfy { $0.processingState == .ready }
         let transcript = zip(chosen, [0.0] + plan.offsets).flatMap { recording, offset in recording.transcriptSegments.shifted(by: offset) }
         let items = chosen.flatMap(\.actionItems).map {
-            ActionItem(id: $0.id, text: $0.text, owner: $0.owner, dueDate: $0.dueDate, state: $0.state, recordingID: first.id)
+            ActionItem(id: $0.id, text: $0.text, owner: $0.owner, dueDate: $0.dueDate, state: $0.state, recordingID: first.id, sourceSegmentID: $0.sourceSegmentID, editedFrom: $0.editedFrom)
         }
         let notes = chosen.map(\.notes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         var tags: [String] = []

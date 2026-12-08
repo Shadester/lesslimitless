@@ -42,6 +42,23 @@ enum CaptureFinalizer {
             cursor = cursor + duration
         }
 
+        // The microphone is a second track, placed by when it started; the export mixes both into one.
+        let microphone = manifest.segments
+            .filter { $0.track == "microphone" && $0.isFinalized }
+            .sorted { $0.startedAt < $1.startedAt }
+        if let first = microphone.first,
+           let voice = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            var voiceCursor = CMTime(seconds: max(0, first.startedAt.timeIntervalSince(segments[0].startedAt)), preferredTimescale: 48_000)
+            for segment in microphone {
+                // A broken microphone segment must not cost the whole capture.
+                let asset = AVURLAsset(url: directory.appendingPathComponent(segment.fileName))
+                guard let source = try? await asset.loadTracks(withMediaType: .audio).first,
+                      let duration = try? await asset.load(.duration) else { continue }
+                try? voice.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: source, at: voiceCursor)
+                voiceCursor = voiceCursor + duration
+            }
+        }
+
         let output = directory.appendingPathComponent("recording.m4a")
         try? FileManager.default.removeItem(at: output)
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {

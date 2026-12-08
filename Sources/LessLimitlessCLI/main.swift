@@ -321,7 +321,8 @@ func run(_ raw: [String]) async throws {
         case "add":
             guard rest.count >= 2 else { throw CLIError(message: "task add <recording-id> <text>") }
             let id = try resolve(rest[0], in: recordings).id
-            let item = ActionItem(text: rest.dropFirst().joined(separator: " "), recordingID: id)
+            let text = rest.dropFirst().joined(separator: " ")
+            let item = ActionItem(text: text, recordingID: id, editedFrom: text)
             let updated = try await update(id) { $0.actionItems.append(item) }
             try emit(TaskView(item, in: updated))
         case "done", "reopen", "delete", "edit":
@@ -336,7 +337,7 @@ func run(_ raw: [String]) async throws {
                 switch verb {
                 case "done": recording.actionItems[at].state = .completed
                 case "reopen": recording.actionItems[at].state = .open
-                case "edit": recording.actionItems[at].text = rest.dropFirst().joined(separator: " ")
+                case "edit": recording.actionItems[at].edit(text: rest.dropFirst().joined(separator: " "))
                 default: break
                 }
                 result = recording.actionItems[at]
