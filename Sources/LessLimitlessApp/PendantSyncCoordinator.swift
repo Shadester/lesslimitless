@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import PendantKit
-import UserNotifications
+@preconcurrency import UserNotifications
 
 /// Runs a pendant sync: read pages, optionally free them, import into the library, queue
 /// transcription. One place for the Sync button, the Pendant menu and automatic sync.

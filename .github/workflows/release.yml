@@ -11,7 +11,7 @@ jobs:
     env:
       NOTARY_PROFILE: lesslimitless-notary
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest
@@ -69,7 +69,7 @@ jobs:
           # An unsigned feed would be rejected by every installed app.
           grep -q 'sparkle:edSignature' dist/appcast/appcast.xml
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/Less-Limitless.dmg

@@ -83,6 +83,11 @@ if (( NOTARIZE )); then
   command -v xcrun >/dev/null || { echo "xcrun is required for notarization." >&2; exit 1; }
 fi
 
+# Every file rewritten here is signed again below, so that one warning is noise. Errors still show and still fail.
+install_name_tool() {
+  { command install_name_tool "$@" 2>&1 1>&3 | { grep -v 'will invalidate the code signature' >&2 || true; }; } 3>&1
+}
+
 cd "$ROOT"
 if (( RUN_TESTS )); then swift test -c "$CONFIGURATION"; fi
 swift package resolve

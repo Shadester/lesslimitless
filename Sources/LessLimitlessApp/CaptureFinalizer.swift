@@ -64,12 +64,7 @@ enum CaptureFinalizer {
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
             throw Error.exportFailed
         }
-        exporter.outputURL = output
-        exporter.outputFileType = .m4a
-        await withCheckedContinuation { continuation in
-            exporter.exportAsynchronously { continuation.resume() }
-        }
-        guard exporter.status == .completed else { throw Error.exportFailed }
+        try await exporter.export(to: output, as: .m4a)
         return output
     }
 }

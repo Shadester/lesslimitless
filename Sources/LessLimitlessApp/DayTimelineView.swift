@@ -321,7 +321,7 @@ struct DayTimelineView: View {
                   let url = await library.mediaURL(for: recording) else { continue }
             let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LessLimitless/levels")
             let result = await Task.detached(priority: .utility) { () -> (TimeInterval?, [UInt8]?) in
-                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
                 return (WAVInfo.seconds(of: url), AudioLevels.cachedPerSecond(of: url, cacheKey: "\(path)|\(size ?? 0)", cacheDirectory: caches))
             }.value
             if let seconds = result.0 { audioSeconds[recording.id] = seconds }
