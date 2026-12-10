@@ -76,6 +76,8 @@ struct LibraryDetailView: View {
         if draft.latestSummary == nil {
             Text(draft.transcriptSegments.isEmpty
                  ? "Nothing to summarize until the recording is transcribed."
+                 : settings.autoSummarize && settings.waitForSpeakerNames && draft.hasUnnamedSpeakers
+                 ? "Waiting for speaker names. Name them in the Transcript tab, then use Summarize in the toolbar."
                  : "No summary yet. Use Summarize in the toolbar.")
                 .foregroundStyle(.secondary)
         }

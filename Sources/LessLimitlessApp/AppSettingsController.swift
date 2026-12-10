@@ -48,6 +48,8 @@ final class AppSettingsController: ObservableObject {
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
     @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
+    /// Automatic summaries wait until the speakers have names.
+    @Published var waitForSpeakerNames: Bool { didSet { defaults.set(waitForSpeakerNames, forKey: Keys.waitForSpeakerNames) } }
     /// Off: Ask only lists the moments that match, and sends nothing anywhere.
     @Published var askUsesProvider: Bool { didSet { defaults.set(askUsesProvider, forKey: Keys.askUsesProvider) } }
     @Published var summaryProviderKind: SummaryProviderKind {
@@ -80,6 +82,7 @@ final class AppSettingsController: ObservableObject {
         static let llmEndpoint = "LessLimitless.llmEndpoint"
         static let llmModel = "LessLimitless.llmModel"
         static let autoSummarize = "LessLimitless.autoSummarize"
+        static let waitForSpeakerNames = "LessLimitless.waitForSpeakerNames"
         static let summaryProviderKind = "LessLimitless.summaryProviderKind"
         static let askUsesProvider = "LessLimitless.askUsesProvider"
         static let claudeExecutable = "LessLimitless.claudeExecutable"
@@ -118,6 +121,7 @@ final class AppSettingsController: ObservableObject {
         // on costs nothing for an unconfigured install.
         autoSummarize = defaults.object(forKey: Keys.autoSummarize) as? Bool ?? true
         askUsesProvider = defaults.bool(forKey: Keys.askUsesProvider)
+        waitForSpeakerNames = defaults.object(forKey: Keys.waitForSpeakerNames) as? Bool ?? true
         summaryProviderKind = defaults.string(forKey: Keys.summaryProviderKind).flatMap(SummaryProviderKind.init) ?? .httpEndpoint
         let savedClaude = defaults.string(forKey: Keys.claudeExecutable)
         claudeExecutablePath = (savedClaude?.isEmpty == false ? savedClaude : nil) ?? Self.resolveExecutable("claude") ?? ""

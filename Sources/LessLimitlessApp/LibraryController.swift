@@ -741,6 +741,28 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Set from Settings. The Summarize button always works; only the automatic summary waits.
+    var holdSummariesForSpeakerNames = true
+
+    /// The summary that follows transcription. It waits while several speakers are still "Speaker N", because the
+    /// summary uses their names for owners and decisions.
+    private func summarizeAutomatically(_ recording: LibraryRecording, backend: any SummaryBackend) async {
+        if holdSummariesForSpeakerNames, recording.hasUnnamedSpeakers { return }
+        await generateSummary(recording, backend: backend)
+    }
+
+    /// Bytes on disk of what the pendant gave this Mac: the raw pages and the audio made from them.
+    func pendantDataBytes() async -> Int64 {
+        let folders = [vaultRootURL, rootURL.appendingPathComponent("PendantAudio", isDirectory: true)]
+        return await Task.detached(priority: .utility) {
+            folders.reduce(Int64(0)) { total, folder in
+                let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])
+                return total + (files?.compactMap { ($0 as? URL)?.resolvingSymlinksInPath() }
+                    .reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0) } ?? 0)
+            }
+        }.value
+    }
+
     func generateSummary(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         guard let store else { return }
         let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames) { recording.clockText(atOffset: $0, seconds: false) }
@@ -801,7 +823,7 @@ final class LibraryController: ObservableObject {
         while !isCuttingConversations, let next = recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription }) {
             await transcribe(next, job: job, incremental: true)
             if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
-                await generateSummary(updated, backend: summaryBackend)
+                await summarizeAutomatically(updated, backend: summaryBackend)
             }
             transcriptionQueueCompleted += 1
         }
@@ -825,7 +847,7 @@ final class LibraryController: ObservableObject {
         for recording in targets {
             await transcribe(recording, job: job)
             if let summaryBackend, let updated = recordings.first(where: { $0.id == recording.id }), updated.processingState == .ready {
-                await generateSummary(updated, backend: summaryBackend)
+                await summarizeAutomatically(updated, backend: summaryBackend)
             }
             transcriptionQueueCompleted += 1
         }
@@ -1150,7 +1172,7 @@ extension LibraryController {
         guard let summaryBackend else { return }
         for id in ids {
             if let recording = recordings.first(where: { $0.id == id }), !recording.transcriptSegments.isEmpty, recording.latestSummary == nil {
-                await generateSummary(recording, backend: summaryBackend)
+                await summarizeAutomatically(recording, backend: summaryBackend)
             }
         }
     }

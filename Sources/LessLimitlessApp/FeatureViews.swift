@@ -468,6 +468,7 @@ private struct LevelRow: View {
 }
 
 struct PendantView: View {
+    @State private var savedBytes: Int64?
     @EnvironmentObject private var client: PendantClient
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var settings: AppSettingsController
@@ -476,6 +477,7 @@ struct PendantView: View {
     var body: some View {
         content
             .task(id: library.recordings.count) { await client.refreshStoredPageCount() }
+            .task(id: "\(library.recordings.count) \(sync.isSyncing)") { savedBytes = await library.pendantDataBytes() }
     }
 
     private var content: some View {
@@ -491,7 +493,7 @@ struct PendantView: View {
                     VStack(spacing: 16) {
                         DetailLine(label: "Connection", value: stateLabel)
                         DetailLine(label: "Battery", value: client.batteryPercent.map { "\($0)%" } ?? "—")
-                        DetailLine(label: "Pages saved on this Mac", value: "\(client.storedPageCount)")
+                        DetailLine(label: "Saved on this Mac", value: savedBytes.map { $0.formatted(.byteCount(style: .file)) } ?? "—")
                         if let status = client.deviceStatus {
                             if let used = status.usedPages, let total = status.totalPages {
                                 DetailLine(label: "Pendant storage", value: "\(used) of \(total) pages used")
@@ -882,6 +884,10 @@ struct SettingsView: View {
                                   kind: .executable, detected: settings.detectedExecutable(.codex))
                 }
                 Toggle("Auto-summarize after transcription", isOn: $settings.autoSummarize)
+                Toggle("Wait until speakers have names", isOn: $settings.waitForSpeakerNames)
+                    .disabled(!settings.autoSummarize)
+                Text("With several speakers still called Speaker 1, Speaker 2…, the summary waits. Name them in the Transcript tab, then press Summarize.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Use AI to answer on the Ask page", isOn: $settings.askUsesProvider)
                 Text(settings.askExplanation).font(.caption).foregroundStyle(.secondary)
             }

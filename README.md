@@ -111,7 +111,7 @@ To notarize, create an `xcrun notarytool` Keychain profile first, then add `--no
 2. Press **Sync** next to the pendant. Pages are stored and grouped into recordings.
 3. Open **Day** (⌘5) or the Library. Cut the day into conversations, and hide or delete lines you do not want.
 4. Transcription starts by itself once a model is downloaded. Speakers and times are added.
-5. Rename speakers at the top. If a summary provider is set up, summaries follow transcription automatically. **Write Cleanly** is on request.
+5. Rename the speakers in the Transcript tab, then press **Summarize**. With one speaker, or with **Wait until speakers have names** turned off in Settings, summaries follow transcription by themselves. **Write Cleanly** is on request.
 6. In **Settings**, choose a summary provider, turn automatic summaries on or off, and choose whether to free pendant storage after a sync.
 
 ## GitHub Actions releases

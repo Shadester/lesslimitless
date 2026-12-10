@@ -574,6 +574,18 @@ final class ActionItemTests: XCTestCase {
         XCTAssertFalse(recording.has(.summary))
     }
 
+    func testSummaryWaitsOnlyForSeveralUnnamedSpeakers() {
+        func line(_ speaker: String?) -> TranscriptSegment { TranscriptSegment(startTime: 0, endTime: 1, text: "x", speaker: speaker) }
+        var recording = LibraryRecording(title: "t", source: .systemAudio, transcriptSegments: [line("Speaker 1"), line("Speaker 2")])
+        XCTAssertTrue(recording.hasUnnamedSpeakers)
+        recording.speakerNames = ["Speaker 1": "Anna"]
+        XCTAssertTrue(recording.hasUnnamedSpeakers)
+        recording.speakerNames["Speaker 2"] = "Bo"
+        XCTAssertFalse(recording.hasUnnamedSpeakers)
+        XCTAssertFalse(LibraryRecording(title: "t", source: .systemAudio, transcriptSegments: [line("Speaker 1"), line("Speaker 1")]).hasUnnamedSpeakers)
+        XCTAssertFalse(LibraryRecording(title: "t", source: .systemAudio, transcriptSegments: [line(nil)]).hasUnnamedSpeakers)
+    }
+
     func testTaskSentToRemindersSurvivesResummarizing() {
         var sent = ActionItem(text: "Call Kim")
         sent.markSentToReminders()

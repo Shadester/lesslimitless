@@ -20,6 +20,7 @@ struct LessLimitlessApp: App {
                 .environmentObject(navigation)
                 .environmentObject(sync)
                 .frame(minWidth: 900, minHeight: 620)
+                .onChange(of: settings.waitForSpeakerNames, initial: true) { _, wait in library.holdSummariesForSpeakerNames = wait }
         }
         .windowStyle(.automatic)
         .commands {

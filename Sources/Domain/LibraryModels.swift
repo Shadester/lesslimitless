@@ -231,6 +231,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// The name to show for a diarized label: the real name when the summary found one.
     public func speakerName(_ label: String) -> String { speakerNames[label] ?? label }
 
+    /// Several voices were told apart and at least one is still called "Speaker N".
+    public var hasUnnamedSpeakers: Bool {
+        let labels = Set(visibleSegments.compactMap(\.speaker))
+        return labels.count > 1 && labels.contains { speakerNames[$0]?.isEmpty ?? true }
+    }
+
     /// The most recent generated summary, if any.
     public var latestSummary: LibraryGeneratedArtifact? {
         generatedArtifacts.last(where: { $0.kind.hasPrefix("summary") })
