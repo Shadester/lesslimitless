@@ -52,6 +52,11 @@ final class AppSettingsController: ObservableObject {
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
     /// Automatic summaries wait until the speakers have names.
     @Published var waitForSpeakerNames: Bool { didSet { defaults.set(waitForSpeakerNames, forKey: Keys.waitForSpeakerNames) } }
+    /// Write Cleanly and Translate rewrite every line, which small models do badly, so they can use another provider
+    /// than the summary. Nil: the same one.
+    @Published var rewriteProviderKind: SummaryProviderKind? {
+        didSet { defaults.set(rewriteProviderKind?.rawValue ?? "", forKey: Keys.rewriteProviderKind); fillMissingCLIPath() }
+    }
     @Published var summaryProviderKind: SummaryProviderKind {
         didSet {
             defaults.set(summaryProviderKind.rawValue, forKey: Keys.summaryProviderKind)
@@ -84,6 +89,7 @@ final class AppSettingsController: ObservableObject {
         static let autoSummarize = "LessLimitless.autoSummarize"
         static let waitForSpeakerNames = "LessLimitless.waitForSpeakerNames"
         static let summaryProviderKind = "LessLimitless.summaryProviderKind"
+        static let rewriteProviderKind = "LessLimitless.rewriteProviderKind"
         static let claudeExecutable = "LessLimitless.claudeExecutable"
         static let codexExecutable = "LessLimitless.codexExecutable"
         static let transcriptionMode = "LessLimitless.transcriptionMode"
@@ -123,6 +129,7 @@ final class AppSettingsController: ObservableObject {
         // First launch: the model built into the Mac when it can run, unless an endpoint was already set up.
         summaryProviderKind = defaults.string(forKey: Keys.summaryProviderKind).flatMap(SummaryProviderKind.init)
             ?? ((defaults.string(forKey: Keys.llmModel) ?? "").isEmpty && AppleIntelligenceBackend.availability == nil ? .appleIntelligence : .httpEndpoint)
+        rewriteProviderKind = defaults.string(forKey: Keys.rewriteProviderKind).flatMap(SummaryProviderKind.init)
         let savedClaude = defaults.string(forKey: Keys.claudeExecutable)
         claudeExecutablePath = (savedClaude?.isEmpty == false ? savedClaude : nil) ?? Self.resolveExecutable("claude") ?? ""
         let savedCodex = defaults.string(forKey: Keys.codexExecutable)
@@ -207,8 +214,13 @@ final class AppSettingsController: ObservableObject {
     /// provider isn't configured/installed. GUI apps launched from Finder don't
     /// inherit a login shell's PATH, so CLI paths are resolved once at launch
     /// (`resolveExecutable`) and can be overridden here like the whisper paths.
-    var summaryBackend: (any SummaryBackend)? {
-        switch summaryProviderKind {
+    var summaryBackend: (any SummaryBackend)? { backend(for: summaryProviderKind) }
+
+    /// For Write Cleanly and Translate: the rewrite provider, or the summary provider when none is chosen.
+    var rewriteBackend: (any SummaryBackend)? { backend(for: rewriteProviderKind ?? summaryProviderKind) }
+
+    private func backend(for kind: SummaryProviderKind) -> (any SummaryBackend)? {
+        switch kind {
         case .appleIntelligence:
             return AppleIntelligenceBackend.availability == nil ? AppleIntelligenceBackend() : nil
         case .httpEndpoint:
@@ -224,9 +236,19 @@ final class AppSettingsController: ObservableObject {
     }
 
     /// Who the summary provider sends text to, or nil when it stays on this Mac (or none is set up).
-    var summaryDestination: String? {
-        guard summaryBackend != nil else { return nil }
-        switch summaryProviderKind {
+    var summaryDestination: String? { destination(of: summaryProviderKind) }
+
+    /// Who Write Cleanly and Translate send text to, or nil when it stays on this Mac (or none is set up).
+    var rewriteDestination: String? { destination(of: rewriteProviderKind ?? summaryProviderKind) }
+
+    /// For the confirmations of Write Cleanly and Translate.
+    var rewritePrivacyText: String {
+        rewriteDestination.map { "The transcript text is sent to \($0)." } ?? "The text stays on this Mac."
+    }
+
+    private func destination(of kind: SummaryProviderKind) -> String? {
+        guard backend(for: kind) != nil else { return nil }
+        switch kind {
         case .appleIntelligence: return nil
         case .httpEndpoint:
             let host = URL(string: llmEndpoint)?.host?.lowercased() ?? ""
@@ -248,7 +270,8 @@ final class AppSettingsController: ObservableObject {
 
     /// The sidebar footer: where audio goes (only if Online transcription is on) and where transcript text can go.
     var privacyStatus: (text: String, symbol: String) {
-        let summaries = summaryPrivacyStatus
+        var summaries = summaryPrivacyStatus
+        if summaryDestination == nil, let rewrites = rewriteDestination { summaries = ("Rewrites sent to \(rewrites) on request", "icloud.and.arrow.up") }
         guard transcriptionMode == .online, onlineAudioAcknowledged else { return summaries }
         let audio = "Audio sent to \(onlineHost)"
         return (summaries.text == "Local only" ? audio : "\(audio) · \(summaries.text)", "icloud.and.arrow.up")

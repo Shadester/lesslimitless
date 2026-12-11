@@ -70,16 +70,24 @@ public struct TranscriptCleaner {
 
     /// The reply's fields, or the whole reply as the turns when it is not the JSON asked for.
     static func parse(_ raw: String) -> Piece {
+        // Small models send a list as one string, or the turns as a list; accept both.
+        struct Texts: Decodable {
+            let items: [String]
+            init(from decoder: Decoder) throws {
+                let c = try decoder.singleValueContainer()
+                if let list = try? c.decode([String].self) { items = list } else { items = [try c.decode(String.self)] }
+            }
+        }
         struct Reply: Decodable {
             let notesLabel: String?
-            let notes: [String]?
-            let summary: String?
+            let notes: Texts?
+            let summary: Texts?
         }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let open = trimmed.firstIndex(of: "{"), let close = trimmed.lastIndex(of: "}"), open < close,
               let reply = try? JSONDecoder().decode(Reply.self, from: Data(trimmed[open...close].utf8)),
-              let turns = reply.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !turns.isEmpty
+              let turns = reply.summary?.items.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines), !turns.isEmpty
         else { return Piece(turns: trimmed) }
-        return Piece(notesLabel: reply.notesLabel, notes: reply.notes ?? [], turns: turns)
+        return Piece(notesLabel: reply.notesLabel, notes: reply.notes?.items.filter { !$0.isEmpty } ?? [], turns: turns)
     }
 }

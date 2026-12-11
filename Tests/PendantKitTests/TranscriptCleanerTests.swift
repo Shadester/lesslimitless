@@ -52,3 +52,15 @@ private final class EchoBackend: SummaryBackend, @unchecked Sendable {
         return SummaryCompletion(text: #"{"title":"Ren text","notesLabel":"Anmärkningar","notes":["Rättat \#(index)."],"summary":"P\#(index): ren text"}"#, disposition: "test")
     }
 }
+
+extension TranscriptCleanerTests {
+    func testParseAcceptsNotesAsStringAndTurnsAsList() {
+        let fenced = TranscriptCleaner.parse("```json\n{\"notesLabel\":\"Anmärkningar\",\"notes\":\"\",\"summary\":\"09:00 Anna: Hej.\"}\n```")
+        XCTAssertEqual(fenced.turns, "09:00 Anna: Hej.")
+        XCTAssertEqual(fenced.notes, [])
+
+        let list = TranscriptCleaner.parse(#"{"notes":"Rättade ett namn.","summary":["09:00 Anna: Hej.","09:01 Erik: Hallå."]}"#)
+        XCTAssertEqual(list.turns, "09:00 Anna: Hej.\n\n09:01 Erik: Hallå.")
+        XCTAssertEqual(list.notes, ["Rättade ett namn."])
+    }
+}

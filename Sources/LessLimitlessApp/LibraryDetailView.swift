@@ -89,10 +89,10 @@ struct LibraryDetailView: View {
             cleanTextCard(clean)
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("The transcript written out as clean, readable text. It is sent to your summary provider, and the original stays as it is.")
+                Text("The transcript written out as clean, readable text. It is sent to the provider chosen for Write Cleanly in Settings, and the original stays as it is.")
                     .foregroundStyle(.secondary)
                 Button("Write Cleanly…") { confirmingClean = true }
-                    .disabled(draft.visibleSegments.isEmpty || settings.summaryBackend == nil || isWorking)
+                    .disabled(draft.visibleSegments.isEmpty || settings.rewriteBackend == nil || isWorking)
             }
         }
     }
@@ -209,10 +209,10 @@ struct LibraryDetailView: View {
                     }
                     Section("Language") {
                         Button("Write Cleanly…") { confirmingClean = true }
-                            .disabled(draft.visibleSegments.isEmpty || settings.summaryBackend == nil || isWorking)
+                            .disabled(draft.visibleSegments.isEmpty || settings.rewriteBackend == nil || isWorking)
                         Button("Translate to English…") { confirmingTranslate = true }
                             .disabled(draft.transcriptSegments.isEmpty || !draft.englishSegments.isEmpty || draft.language == "en"
-                                      || settings.summaryBackend == nil || isWorking)
+                                      || settings.rewriteBackend == nil || isWorking)
                     }
                     Section("Redo") {
                         Button("Transcribe Again") { transcribe() }
@@ -246,22 +246,22 @@ struct LibraryDetailView: View {
             Button("Summarize Again", role: .destructive) { runSummary() }
         }
         .confirmationDialog(
-            "Write the transcript out as clean, readable text? It is added as its own card; the transcript stays as it is. \(settings.summaryPrivacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.summaryPrivacyStatus.text)).")",
+            "Write the transcript out as clean, readable text? It is added as its own card; the transcript stays as it is. \(settings.rewritePrivacyText)",
             isPresented: $confirmingClean,
             titleVisibility: .visible
         ) {
             Button("Write Cleanly") {
-                guard let backend = settings.summaryBackend else { return }
+                guard let backend = settings.rewriteBackend else { return }
                 Task { await library.writeCleanly(draft, backend: backend) }
             }
         }
         .confirmationDialog(
-            "Translate the transcript to English? It is added next to the original, which stays as it is. \(settings.summaryPrivacyStatus.text == "Local only" ? "The text stays on this Mac." : "The transcript text is sent to your summary provider (\(settings.summaryPrivacyStatus.text)).")",
+            "Translate the transcript to English? It is added next to the original, which stays as it is. \(settings.rewritePrivacyText)",
             isPresented: $confirmingTranslate,
             titleVisibility: .visible
         ) {
             Button("Translate to English") {
-                guard let backend = settings.summaryBackend else { return }
+                guard let backend = settings.rewriteBackend else { return }
                 Task {
                     await library.translateToEnglish(draft, backend: backend)
                     showEnglish = true

@@ -832,6 +832,28 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private func providerFields(_ kind: SummaryProviderKind) -> some View {
+        switch kind {
+        case .appleIntelligence:
+            Text(AppleIntelligenceBackend.availability ?? "Runs on this Mac. Nothing is sent anywhere and nothing is downloaded.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("A small model: long recordings are summarized in many parts, and results are rougher than a large model. For better quality, run a bigger one with Ollama through the OpenAI-compatible endpoint.")
+                .font(.caption).foregroundStyle(.secondary)
+        case .httpEndpoint:
+            TextField("OpenAI-compatible endpoint", text: $settings.llmEndpoint)
+            TextField("Model", text: $settings.llmModel)
+            SecureField("API key (Keychain)", text: $settings.providerKeyDraft)
+            Button("Save API Key in Keychain") { settings.saveProviderKey() }
+        case .claudeCLI:
+            FilePathField(label: "claude executable", text: $settings.claudeExecutablePath,
+                          kind: .executable, detected: settings.detectedExecutable(.claude))
+        case .codexCLI:
+            FilePathField(label: "codex executable", text: $settings.codexExecutablePath,
+                          kind: .executable, detected: settings.detectedExecutable(.codex))
+        }
+    }
+
     var body: some View {
         Form {
             Section("Transcription") {
@@ -884,23 +906,17 @@ struct SettingsView: View {
                 Picker("Provider", selection: $settings.summaryProviderKind) {
                     ForEach(SummaryProviderKind.allCases) { kind in Text(kind.title).tag(kind) }
                 }
-                switch settings.summaryProviderKind {
-                case .appleIntelligence:
-                    Text(AppleIntelligenceBackend.availability ?? "Runs on this Mac. Nothing is sent anywhere and nothing is downloaded.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("A small model: long recordings are summarized in many parts, and results are rougher than a large model. For better quality, run a bigger one with Ollama through the OpenAI-compatible endpoint.")
-                        .font(.caption).foregroundStyle(.secondary)
-                case .httpEndpoint:
-                    TextField("OpenAI-compatible endpoint", text: $settings.llmEndpoint)
-                    TextField("Model", text: $settings.llmModel)
-                    SecureField("API key (Keychain)", text: $settings.providerKeyDraft)
-                    Button("Save API Key in Keychain") { settings.saveProviderKey() }
-                case .claudeCLI:
-                    FilePathField(label: "claude executable", text: $settings.claudeExecutablePath,
-                                  kind: .executable, detected: settings.detectedExecutable(.claude))
-                case .codexCLI:
-                    FilePathField(label: "codex executable", text: $settings.codexExecutablePath,
-                                  kind: .executable, detected: settings.detectedExecutable(.codex))
+                providerFields(settings.summaryProviderKind)
+                Picker("Write Cleanly and Translate", selection: $settings.rewriteProviderKind) {
+                    Text("Same as summary").tag(SummaryProviderKind?.none)
+                    ForEach(SummaryProviderKind.allCases) { kind in Text(kind.title).tag(SummaryProviderKind?.some(kind)) }
+                }
+                if let rewrite = settings.rewriteProviderKind, rewrite != settings.summaryProviderKind {
+                    providerFields(rewrite)
+                }
+                if (settings.rewriteProviderKind ?? settings.summaryProviderKind) == .appleIntelligence {
+                    Text("Write Cleanly and Translate rewrite every line, and the small model on this Mac does that badly: it leaves filler in and can change what was said. Use Claude or a larger model for them.")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 Toggle("Auto-summarize after transcription", isOn: $settings.autoSummarize)
                 Toggle("Wait until speakers have names", isOn: $settings.waitForSpeakerNames)
