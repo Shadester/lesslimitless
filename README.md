@@ -100,7 +100,7 @@ Signed release DMG:
 ```sh
 ./scripts/build-macos.sh \
   --identity "Developer ID Application: Your Name (TEAMID)" \
-  --version 0.2.0 --build 1 --dmg --test
+  --version 0.2.1 --build 1 --dmg --test
 ```
 
 To notarize, create an `xcrun notarytool` Keychain profile first, then add `--notary-profile lesslimitless-notary --notarize`. The script embeds `libopus`, rewrites its load path, signs nested code first, verifies the signature and staples the result. It never stores Apple credentials.
