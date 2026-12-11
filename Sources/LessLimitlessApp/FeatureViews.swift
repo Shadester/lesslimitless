@@ -635,73 +635,87 @@ struct PendantView: View {
     }
 }
 
-struct TasksView: View {
+/// Who is who: recordings that still have unnamed or guessed speakers, and everyone named so far with the voice
+/// print that lets the next recording recognise them. Names here gate the automatic summary.
+struct SpeakersView: View {
     @EnvironmentObject private var library: LibraryController
-    @State private var showCompleted = false
-    @State private var confirmingClear = false
-
-    private var items: [ActionItem] {
+    private var needNames: [LibraryRecording] {
         library.recordings
+            .filter { $0.hasUnnamedSpeakers || !$0.guessedSpeakerLabels.isEmpty }
             .sorted { $0.startedAt > $1.startedAt }
-            .flatMap(\.actionItems)
     }
 
-    private func recording(for item: ActionItem) -> LibraryRecording? {
-        library.recordings.first { $0.id == item.recordingID }
+    private var people: [(name: String, recordings: [LibraryRecording])] {
+        var byName: [String: [LibraryRecording]] = [:]
+        for recording in library.recordings.sorted(by: { $0.startedAt > $1.startedAt }) {
+            for name in Set(recording.speakerNames.values) where !name.isEmpty { byName[name, default: []].append(recording) }
+        }
+        return byName.map { (name: $0.key, recordings: $0.value) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     var body: some View {
-        let open = items.filter { $0.state == .open }
-        let completed = items.filter { $0.state == .completed }
+        let known = Set(VoicePrints.people(in: library.recordings).keys)
         NavigationStack {
             Group {
-                if items.isEmpty {
-                    ContentUnavailableView("No action items yet", systemImage: "checklist", description: Text("Summarize a recording to extract action items."))
+                if needNames.isEmpty && people.isEmpty {
+                    ContentUnavailableView("No speakers yet", systemImage: "person.2", description: Text("Speakers show up here after a recording with several voices is transcribed."))
                 } else {
                     List {
-                        Section("Open") {
-                            if open.isEmpty {
-                                Text("Nothing left to do.").foregroundStyle(.secondary)
-                            }
-                            ForEach(open) { TaskRow(task: $0, recording: recording(for: $0)) }
-                        }
-                        if !completed.isEmpty {
-                            Section {
-                                DisclosureGroup("Completed (\(completed.count))", isExpanded: $showCompleted) {
-                                    ForEach(completed) { TaskRow(task: $0, recording: recording(for: $0)) }
+                        if !needNames.isEmpty {
+                            Section("Needs names") {
+                                ForEach(needNames) { recording in
+                                    NavigationLink(value: TaskSource(recordingID: recording.id, segmentID: nil)) {
+                                        HStack {
+                                            Text(recording.title).lineLimit(1)
+                                            Spacer()
+                                            Text(status(of: recording)).font(.caption).foregroundStyle(.secondary)
+                                            Text(recording.startedAt.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
                                 }
                             }
                         }
+                        Section("People") {
+                            if people.isEmpty { Text("Nobody is named yet.").foregroundStyle(.secondary) }
+                            ForEach(people, id: \.name) { person in
+                                DisclosureGroup {
+                                    ForEach(person.recordings) { recording in
+                                        NavigationLink(value: TaskSource(recordingID: recording.id, segmentID: nil)) {
+                                            Text(recording.title).lineLimit(1)
+                                        }
+                                    }
+                                } label: {
+                                    HStack {
+                                        SpeakerNameField(name: person.name) { new in
+                                            Task { await library.renamePerson(from: person.name, to: new) }
+                                        }
+                                        .frame(width: 200)
+                                        Text("\(person.recordings.count) recording\(person.recordings.count == 1 ? "" : "s")" + (known.contains(person.name) ? " · voice known" : ""))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            Text("Naming a speaker teaches Less Limitless the voice, on this Mac. Later recordings from the same person get the name guessed, and you confirm it. Older recordings are learned in the background.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    .animation(.default, value: items)
                 }
             }
-            .navigationTitle("Tasks")
+            .navigationTitle("Speakers")
             .navigationDestination(for: TaskSource.self) { source in
                 if let recording = library.recordings.first(where: { $0.id == source.recordingID }) {
                     LibraryDetailView(recording: recording, jumpTo: source.segmentID)
                 }
             }
-            .toolbar {
-                ToolbarItem {
-                    Button("Copy Open Tasks", systemImage: "doc.on.doc") {
-                        Exporting.copy(open.map { "- \($0.text)" + ($0.owner.map { " (\($0))" } ?? "") }.joined(separator: "\n"))
-                    }
-                    .disabled(open.isEmpty)
-                }
-                ToolbarItem {
-                    Button("Clear Completed", systemImage: "trash") { confirmingClear = true }
-                        .disabled(completed.isEmpty)
-                }
-            }
-            .confirmationDialog(
-                "Delete \(completed.count) completed task(s)? This can't be undone.",
-                isPresented: $confirmingClear,
-                titleVisibility: .visible
-            ) {
-                Button("Clear Completed", role: .destructive) { Task { await library.clearCompletedActionItems() } }
-            }
+            .task { await library.learnVoices() }
         }
+    }
+
+    private func status(of recording: LibraryRecording) -> String {
+        let guessed = recording.guessedSpeakerLabels.count
+        let labels = Set(recording.transcriptSegments.compactMap(\.speaker))
+        let unnamed = labels.filter { recording.speakerNames[$0]?.isEmpty ?? true }.count
+        return [unnamed > 0 ? "\(unnamed) unnamed" : nil, guessed > 0 ? "\(guessed) guessed" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -871,6 +885,11 @@ struct SettingsView: View {
                     ForEach(SummaryProviderKind.allCases) { kind in Text(kind.title).tag(kind) }
                 }
                 switch settings.summaryProviderKind {
+                case .appleIntelligence:
+                    Text(AppleIntelligenceBackend.availability ?? "Runs on this Mac. Nothing is sent anywhere and nothing is downloaded.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("A small model: long recordings are summarized in many parts, and results are rougher than a large model. For better quality, run a bigger one with Ollama through the OpenAI-compatible endpoint.")
+                        .font(.caption).foregroundStyle(.secondary)
                 case .httpEndpoint:
                     TextField("OpenAI-compatible endpoint", text: $settings.llmEndpoint)
                     TextField("Model", text: $settings.llmModel)
@@ -886,10 +905,8 @@ struct SettingsView: View {
                 Toggle("Auto-summarize after transcription", isOn: $settings.autoSummarize)
                 Toggle("Wait until speakers have names", isOn: $settings.waitForSpeakerNames)
                     .disabled(!settings.autoSummarize)
-                Text("With several speakers still called Speaker 1, Speaker 2…, the summary waits. Name them in the Transcript tab, then press Summarize.")
+                Text("While any speaker is still called Speaker 1, Speaker 2…, the summary waits. Name them on the Speakers page or in the Transcript tab, then press Summarize.")
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle("Use AI to answer on the Ask page", isOn: $settings.askUsesProvider)
-                Text(settings.askExplanation).font(.caption).foregroundStyle(.secondary)
             }
             Section("Storage") {
                 LabeledContent("Library", value: "Application Support/LessLimitless")

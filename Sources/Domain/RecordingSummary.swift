@@ -54,23 +54,19 @@ public struct RecordingSummary: Sendable, Hashable {
     public var decisions: [String]
     public var actionItems: [ParsedActionItem]
     public var openQuestions: [String]
-    /// Who the model thinks each diarized label is, e.g. ["Speaker 1": "Anna"]. Only names it found in the transcript or notes.
-    public var speakers: [String: String]
 
     public init(
         title: String? = nil,
         summary: String,
         decisions: [String] = [],
         actionItems: [ParsedActionItem] = [],
-        openQuestions: [String] = [],
-        speakers: [String: String] = [:]
+        openQuestions: [String] = []
     ) {
         self.title = title
         self.summary = summary
         self.decisions = decisions
         self.actionItems = actionItems
         self.openQuestions = openQuestions
-        self.speakers = speakers
     }
 
     public static func parse(_ raw: String) -> RecordingSummary {
@@ -88,8 +84,7 @@ public struct RecordingSummary: Sendable, Hashable {
             summary: summaryText,
             decisions: dto.decisions ?? [],
             actionItems: dto.actionItems ?? [],
-            openQuestions: dto.openQuestions ?? [],
-            speakers: (dto.speakers ?? [:]).filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }
+            openQuestions: dto.openQuestions ?? []
         )
     }
 
@@ -106,6 +101,5 @@ public struct RecordingSummary: Sendable, Hashable {
         let decisions: [String]?
         let actionItems: [ParsedActionItem]?
         let openQuestions: [String]?
-        let speakers: [String: String]?
     }
 }

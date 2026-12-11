@@ -5,6 +5,7 @@ import PendantKit
 import Security
 
 enum SummaryProviderKind: String, CaseIterable, Identifiable {
+    case appleIntelligence
     case httpEndpoint
     case claudeCLI
     case codexCLI
@@ -12,6 +13,7 @@ enum SummaryProviderKind: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
+        case .appleIntelligence: "Apple Intelligence (on this Mac)"
         case .httpEndpoint: "OpenAI-compatible endpoint"
         case .claudeCLI: "Claude CLI (subscription)"
         case .codexCLI: "Codex CLI (subscription)"
@@ -43,15 +45,13 @@ final class AppSettingsController: ObservableObject {
     @Published var freePendantStorageAfterSync: Bool { didSet { defaults.set(freePendantStorageAfterSync, forKey: Keys.freePendantStorage) } }
     /// Sync by itself when the pendant connects, and now and then while it stays connected.
     @Published var autoSyncPendant: Bool { didSet { defaults.set(autoSyncPendant, forKey: Keys.autoSyncPendant) } }
-    /// Mac audio capture is secondary to the pendant, so its sidebar tab is opt-in.
+    /// Mac audio capture has its own sidebar tab; on by default, can be hidden.
     @Published var showMacRecording: Bool { didSet { defaults.set(showMacRecording, forKey: Keys.showMacRecording) } }
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
     @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
     /// Automatic summaries wait until the speakers have names.
     @Published var waitForSpeakerNames: Bool { didSet { defaults.set(waitForSpeakerNames, forKey: Keys.waitForSpeakerNames) } }
-    /// Off: Ask only lists the moments that match, and sends nothing anywhere.
-    @Published var askUsesProvider: Bool { didSet { defaults.set(askUsesProvider, forKey: Keys.askUsesProvider) } }
     @Published var summaryProviderKind: SummaryProviderKind {
         didSet {
             defaults.set(summaryProviderKind.rawValue, forKey: Keys.summaryProviderKind)
@@ -84,7 +84,6 @@ final class AppSettingsController: ObservableObject {
         static let autoSummarize = "LessLimitless.autoSummarize"
         static let waitForSpeakerNames = "LessLimitless.waitForSpeakerNames"
         static let summaryProviderKind = "LessLimitless.summaryProviderKind"
-        static let askUsesProvider = "LessLimitless.askUsesProvider"
         static let claudeExecutable = "LessLimitless.claudeExecutable"
         static let codexExecutable = "LessLimitless.codexExecutable"
         static let transcriptionMode = "LessLimitless.transcriptionMode"
@@ -112,7 +111,7 @@ final class AppSettingsController: ObservableObject {
         encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
         freePendantStorageAfterSync = defaults.bool(forKey: Keys.freePendantStorage)
         autoSyncPendant = defaults.object(forKey: Keys.autoSyncPendant) as? Bool ?? true
-        showMacRecording = defaults.bool(forKey: Keys.showMacRecording)
+        showMacRecording = defaults.object(forKey: Keys.showMacRecording) as? Bool ?? true
         llmEndpoint = defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions"
         llmModel = defaults.string(forKey: Keys.llmModel) ?? ""
         // Summaries now also produce a title and a todo list, and no recording
@@ -120,9 +119,10 @@ final class AppSettingsController: ObservableObject {
         // (llmConfiguration/CLI resolution stays nil otherwise) — so defaulting
         // on costs nothing for an unconfigured install.
         autoSummarize = defaults.object(forKey: Keys.autoSummarize) as? Bool ?? true
-        askUsesProvider = defaults.bool(forKey: Keys.askUsesProvider)
         waitForSpeakerNames = defaults.object(forKey: Keys.waitForSpeakerNames) as? Bool ?? true
-        summaryProviderKind = defaults.string(forKey: Keys.summaryProviderKind).flatMap(SummaryProviderKind.init) ?? .httpEndpoint
+        // First launch: the model built into the Mac when it can run, unless an endpoint was already set up.
+        summaryProviderKind = defaults.string(forKey: Keys.summaryProviderKind).flatMap(SummaryProviderKind.init)
+            ?? ((defaults.string(forKey: Keys.llmModel) ?? "").isEmpty && AppleIntelligenceBackend.availability == nil ? .appleIntelligence : .httpEndpoint)
         let savedClaude = defaults.string(forKey: Keys.claudeExecutable)
         claudeExecutablePath = (savedClaude?.isEmpty == false ? savedClaude : nil) ?? Self.resolveExecutable("claude") ?? ""
         let savedCodex = defaults.string(forKey: Keys.codexExecutable)
@@ -143,7 +143,7 @@ final class AppSettingsController: ObservableObject {
             if !FileManager.default.isExecutableFile(atPath: claudeExecutablePath), let found = Self.resolveExecutable("claude") { claudeExecutablePath = found }
         case .codexCLI:
             if !FileManager.default.isExecutableFile(atPath: codexExecutablePath), let found = Self.resolveExecutable("codex") { codexExecutablePath = found }
-        case .httpEndpoint:
+        case .httpEndpoint, .appleIntelligence:
             break
         }
     }
@@ -209,6 +209,8 @@ final class AppSettingsController: ObservableObject {
     /// (`resolveExecutable`) and can be overridden here like the whisper paths.
     var summaryBackend: (any SummaryBackend)? {
         switch summaryProviderKind {
+        case .appleIntelligence:
+            return AppleIntelligenceBackend.availability == nil ? AppleIntelligenceBackend() : nil
         case .httpEndpoint:
             guard let configuration = llmConfiguration else { return nil }
             return HTTPSummaryBackend(configuration: configuration)
@@ -225,20 +227,13 @@ final class AppSettingsController: ObservableObject {
     var summaryDestination: String? {
         guard summaryBackend != nil else { return nil }
         switch summaryProviderKind {
+        case .appleIntelligence: return nil
         case .httpEndpoint:
             let host = URL(string: llmEndpoint)?.host?.lowercased() ?? ""
             return OptionalLLMProvider.isLoopback(host) ? nil : host
         case .claudeCLI: return "Anthropic"
         case .codexCLI: return "OpenAI"
         }
-    }
-
-    /// What turning on AI answers on the Ask page means with the current provider; shown in Settings and on that page.
-    var askExplanation: String {
-        guard askUsesProvider else { return "Ask only searches your library on this Mac. No AI is used and nothing is sent." }
-        guard summaryBackend != nil else { return "Set up a summary provider in Settings to get AI answers." }
-        guard let destination = summaryDestination else { return "A language model on this Mac writes the answer. Nothing leaves this Mac." }
-        return "Your question, and the summaries, notes and transcript lines that may answer it, are sent to \(destination)."
     }
 
     /// What the sidebar footer says about where transcript text can go. Audio and

@@ -21,12 +21,11 @@ struct AppCommands: Commands {
             Divider()
             Button("Library") { navigation.destination = .library }.keyboardShortcut("1")
             Button("Pendant") { navigation.destination = .pendant }.keyboardShortcut("2")
-            Button("Tasks") { navigation.destination = .tasks }.keyboardShortcut("3")
+            Button("Speakers") { navigation.destination = .speakers }.keyboardShortcut("3")
             if settings.showMacRecording {
                 Button("Record") { navigation.destination = .record }.keyboardShortcut("4")
             }
             Button("Day") { navigation.destination = .day }.keyboardShortcut("5")
-            Button("Ask") { navigation.destination = .ask }.keyboardShortcut("6")
         }
         CommandMenu("Pendant") {
             Button("Sync Now") {

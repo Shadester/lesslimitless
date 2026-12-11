@@ -92,3 +92,28 @@ private final class CapturingSummaryBackend: SummaryBackend, @unchecked Sendable
         return SummaryCompletion(text: #"{"summary":"ok"}"#, disposition: "test")
     }
 }
+
+private final class SmallWindowBackend: SummaryBackend, @unchecked Sendable {
+    let maximumInputCharacters = 300
+    private(set) var inputs: [String] = []
+
+    func complete(system: String, transcript: String) async throws -> SummaryCompletion {
+        inputs.append(transcript)
+        return SummaryCompletion(text: #"{"summary":"part summary of some length"}"#, disposition: "test")
+    }
+}
+
+extension MeetingSummarizerTests {
+    func testSmallBackendGetsPartsAndMergesInGroupsThatFit() async throws {
+        let backend = SmallWindowBackend()
+        let transcript = (0..<40).map { "[00:\(String(format: "%02d", $0))] Speaker 1: line number \($0) of the recording" }.joined(separator: "\n")
+
+        let result = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript)
+
+        XCTAssertEqual(result.summary.summary, "part summary of some length")
+        XCTAssertTrue(backend.inputs.count > 3)
+        let mergeInputs = backend.inputs.filter { $0.hasPrefix("Part ") }
+        XCTAssertFalse(mergeInputs.isEmpty)
+        XCTAssertTrue(backend.inputs.dropLast().allSatisfy { $0.count <= 300 }) // only the last merge may take all that is left
+    }
+}

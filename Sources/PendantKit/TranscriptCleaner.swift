@@ -46,7 +46,8 @@ public struct TranscriptCleaner {
     public func clean(
         transcript: String, language: String?, notes: String?, onPiece: @MainActor (Int, Int) -> Void = { _, _ in }
     ) async throws -> (text: String, disposition: String) {
-        let pieces = MeetingSummarizer.chunks(of: transcript, limit: Self.maximumPieceCharacters)
+        // The clean text is as long as its input, so a small-window backend gets half its limit for the input.
+        let pieces = MeetingSummarizer.chunks(of: transcript, limit: min(Self.maximumPieceCharacters, backend.maximumInputCharacters / 2))
         let system = Self.systemPrompt(language: language, notes: notes)
         var replies: [Piece] = []
         var disposition = ""

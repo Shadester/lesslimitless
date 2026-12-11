@@ -80,8 +80,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// Left out of transcription on purpose (the rest of a recording after a conversation was cut out of it).
     /// A manual transcription clears it.
     public var skipTranscription: Bool
-    /// Real names for diarized labels, e.g. ["Speaker 1": "Anna"], as far as the summary could tell.
+    /// Real names for diarized labels, e.g. ["Speaker 1": "Anna"], typed by the user, or guessed from a voice print.
     public var speakerNames: [String: String]
+    /// Voice print per diarized label (the diarizer's speaker embedding), used to recognise the same person later.
+    public var speakerPrints: [String: [Float]]
+    /// Labels whose name was guessed from a voice print and not yet confirmed. They never train a voice print.
+    public var guessedSpeakerLabels: Set<String>
     /// BCP-47-ish language code whisper reported for this recording (e.g. "sv",
     /// "en"), whether auto-detected or forced. Nil until transcribed.
     public var language: String?
@@ -111,6 +115,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         decisions: [String] = [],
         openQuestions: [String] = [],
         speakerNames: [String: String] = [:],
+        speakerPrints: [String: [Float]] = [:],
+        guessedSpeakerLabels: Set<String> = [],
         hiddenSegmentIDs: Set<UUID> = [],
         clockAnchors: [ClockAnchor] = [],
         transcribedThrough: TimeInterval? = nil,
@@ -136,6 +142,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.decisions = decisions
         self.openQuestions = openQuestions
         self.speakerNames = speakerNames
+        self.speakerPrints = speakerPrints
+        self.guessedSpeakerLabels = guessedSpeakerLabels
         self.hiddenSegmentIDs = hiddenSegmentIDs
         self.clockAnchors = clockAnchors
         self.transcribedThrough = transcribedThrough
@@ -146,7 +154,7 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, speakerPrints, guessedSpeakerLabels, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -174,6 +182,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             decisions: try values.decodeIfPresent([String].self, forKey: .decisions) ?? [],
             openQuestions: try values.decodeIfPresent([String].self, forKey: .openQuestions) ?? [],
             speakerNames: try values.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:],
+            speakerPrints: try values.decodeIfPresent([String: [Float]].self, forKey: .speakerPrints) ?? [:],
+            guessedSpeakerLabels: try values.decodeIfPresent(Set<String>.self, forKey: .guessedSpeakerLabels) ?? [],
             hiddenSegmentIDs: try values.decodeIfPresent(Set<UUID>.self, forKey: .hiddenSegmentIDs) ?? [],
             clockAnchors: try values.decodeIfPresent([ClockAnchor].self, forKey: .clockAnchors) ?? [],
             transcribedThrough: try values.decodeIfPresent(TimeInterval.self, forKey: .transcribedThrough),
@@ -217,24 +227,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// The transcript without the lines the user hid.
     public var visibleSegments: [TranscriptSegment] { transcriptSegments.filter { !hiddenSegmentIDs.contains($0.id) } }
 
-    /// Takes the names a summary found for speaker labels. Only labels that are on transcript lines count, and a name
-    /// already set (by hand or earlier) is kept. Entries for labels that are not in the transcript, such as "Erik": "Erik"
-    /// from a summary that was given names instead of labels, are dropped.
-    public mutating func adoptSpeakerNames(_ found: [String: String]) {
-        let labels = Set(transcriptSegments.compactMap(\.speaker))
-        speakerNames = speakerNames.filter { labels.contains($0.key) }
-        for (label, name) in found where labels.contains(label) && label != name && speakerNames[label] == nil {
-            speakerNames[label] = name
-        }
-    }
-
     /// The name to show for a diarized label: the real name when the summary found one.
     public func speakerName(_ label: String) -> String { speakerNames[label] ?? label }
 
-    /// Several voices were told apart and at least one is still called "Speaker N".
+    /// A voice was told apart and is still called "Speaker N". A name guessed from a voice print counts as a name.
     public var hasUnnamedSpeakers: Bool {
-        let labels = Set(visibleSegments.compactMap(\.speaker))
-        return labels.count > 1 && labels.contains { speakerNames[$0]?.isEmpty ?? true }
+        Set(visibleSegments.compactMap(\.speaker)).contains { speakerNames[$0]?.isEmpty ?? true }
     }
 
     /// The most recent generated summary, if any.

@@ -31,6 +31,12 @@ public enum SummaryBackendError: Error, Equatable, Sendable {
 /// CLI) but never interpret the response — that's `RecordingSummary.parse`.
 public protocol SummaryBackend: Sendable {
     func complete(system: String, transcript: String) async throws -> SummaryCompletion
+    /// The most transcript text one `complete` call can take. Small on-device models need long recordings cut up more.
+    var maximumInputCharacters: Int { get }
+}
+
+extension SummaryBackend {
+    public var maximumInputCharacters: Int { 40_000 }
 }
 
 /// Wraps the existing OpenAI-compatible transport. `jsonMode` is always on
@@ -207,8 +213,7 @@ public struct CLISummaryBackend: SummaryBackend {
     "actionItems":{"type":"array","items":{"type":"object","required":["text"],"properties":{"text":{"type":"string"},"owner":{"type":["string","null"]},"due":{"type":["string","null"]},"at":{"type":["string","null"]}}}},
     "openQuestions":{"type":"array","items":{"type":"string"}},
     "notesLabel":{"type":"string"},
-    "notes":{"type":"array","items":{"type":"string"}},
-    "speakers":{"type":"object","additionalProperties":{"type":"string"}}
+    "notes":{"type":"array","items":{"type":"string"}}
     }}
     """
 }

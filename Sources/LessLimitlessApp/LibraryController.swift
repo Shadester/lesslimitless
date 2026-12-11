@@ -482,16 +482,22 @@ final class LibraryController: ObservableObject {
             // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
             // the transcript is kept without speakers rather than failing the recording.
             var segments = transcribed.segments
+            var spanPrints: [String: [Float]] = [:]
+            var spanList: [SpeakerSpan]?
             // Incremental: the lines before the new part stay exactly as they are, and only the new lines are added.
             let kept = tailStart.map { start in recording.transcriptSegments.filter { $0.endTime <= start } } ?? []
             if tailStart != nil { segments = segments.filter { $0.startTime >= (tailStart ?? 0) - 0.5 } }
             if !segments.isEmpty {
                 setStage("Telling speakers apart", for: activity)
                 var found = transcribed.speakers
-                if found == nil {
-                    do { found = try await SpeakerDiarizer.spans(in: mediaURL) }
-                    catch { Self.log.error("local speaker detection failed: \(String(describing: error), privacy: .public)") }
-                }
+                // The local detector always runs: it gives the voice prints, and the labels too when the engine gave none.
+                // Prints belong to its own spans, so those are what they are mapped through.
+                do {
+                    let local = try await SpeakerDiarizer.diarize(mediaURL)
+                    spanPrints = local.prints
+                    spanList = local.spans
+                    if found == nil { found = local.spans }
+                } catch { Self.log.error("local speaker detection failed: \(String(describing: error), privacy: .public)") }
                 Self.log.info("speaker spans used: \(found?.count ?? -1)")
                 if let spans = found, !spans.isEmpty {
                     segments = segments.droppingUnvoiced(spans)
@@ -504,18 +510,34 @@ final class LibraryController: ObservableObject {
                 segments = kept
             }
             let incrementalRun = tailStart != nil
-            try await store.update(id: recording.id) {
-                $0.transcriptSegments = segments
+            // Voice prints per label, and names guessed from the voices of people named in other recordings.
+            var prints: [String: [Float]] = [:]
+            if let spans = spanList, !spanPrints.isEmpty {
+                for (id, label) in segments.labels(for: spans) { if let p = spanPrints[id] { prints[label] = p } }
+            }
+            let known = prints.isEmpty ? [:] : VoicePrints.people(in: await allRecordings().filter { $0.id != recording.id })
+            try await store.update(id: recording.id) { latest in
+                latest.transcriptSegments = segments
                 if incrementalRun {
-                    $0.hiddenSegmentIDs.formIntersection(Set(segments.map(\.id))) // hidden lines that are kept stay hidden
+                    latest.hiddenSegmentIDs.formIntersection(Set(segments.map(\.id))) // hidden lines that are kept stay hidden
                 } else {
-                    $0.hiddenSegmentIDs = [] // the lines are new
-                    $0.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
+                    latest.hiddenSegmentIDs = [] // the lines are new
+                    latest.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
+                    latest.speakerPrints = [:]
+                    latest.guessedSpeakerLabels = []
                 }
-                $0.englishSegments = [] // a translation of the old transcript no longer fits
-                $0.language = transcribed.language ?? $0.language
-                $0.transcribedThrough = audioSeconds
-                $0.processingState = .ready
+                // An incremental run keeps its old labels, so a label it already has keeps its print.
+                latest.speakerPrints.merge(prints) { old, _ in old }
+                let unnamed = prints.filter { latest.speakerNames[$0.key]?.isEmpty ?? true }
+                for (label, name) in VoicePrints.guessNames(prints: unnamed, people: known) {
+                    Self.log.info("voice print: \(label, privacy: .public) looks like a known person")
+                    latest.speakerNames[label] = name
+                    latest.guessedSpeakerLabels.insert(label)
+                }
+                latest.englishSegments = [] // a translation of the old transcript no longer fits
+                latest.language = transcribed.language ?? latest.language
+                latest.transcribedThrough = audioSeconds
+                latest.processingState = .ready
             }
             await reload()
         } catch {
@@ -601,7 +623,7 @@ final class LibraryController: ObservableObject {
         defer { end(activity) }
         let translator = TranscriptTranslator(backend: backend)
         let source = recording.transcriptSegments
-        let ranges = TranscriptTranslator.chunks(of: source)
+        let ranges = TranscriptTranslator.chunks(of: source, maximumCharacters: min(6_000, backend.maximumInputCharacters / 2))
         var translations: [Int: String] = [:]
         do {
             for (index, range) in ranges.enumerated() {
@@ -698,8 +720,14 @@ final class LibraryController: ObservableObject {
                 for index in latest.transcriptSegments.indices where latest.transcriptSegments[index].speaker == from {
                     latest.transcriptSegments[index].speaker = into
                 }
-                if latest.speakerNames[into] == nil { latest.speakerNames[into] = latest.speakerNames[from] }
+                if latest.speakerNames[into] == nil {
+                    latest.speakerNames[into] = latest.speakerNames[from]
+                    if latest.guessedSpeakerLabels.contains(from) { latest.guessedSpeakerLabels.insert(into) }
+                }
                 latest.speakerNames[from] = nil
+                if latest.speakerPrints[into] == nil { latest.speakerPrints[into] = latest.speakerPrints[from] }
+                latest.speakerPrints[from] = nil
+                latest.guessedSpeakerLabels.remove(from)
             }
             await reload()
         } catch {
@@ -714,11 +742,68 @@ final class LibraryController: ObservableObject {
         do {
             try await store.update(id: id) { latest in
                 if trimmed.isEmpty { latest.speakerNames[label] = nil } else { latest.speakerNames[label] = trimmed }
+                latest.guessedSpeakerLabels.remove(label) // typing a name confirms it
             }
             await reload()
         } catch {
             errorMessage = "Could not rename the speaker"
         }
+    }
+
+    /// Keeps a name guessed from a voice print; from now on it counts as confirmed and trains the print.
+    func confirmSpeaker(of id: UUID, label: String) async {
+        guard let store else { return }
+        _ = try? await store.update(id: id) { $0.guessedSpeakerLabels.remove(label) }
+        await reload()
+    }
+
+    /// Renames a person in every recording where they are named. A blank name clears it.
+    func renamePerson(from old: String, to name: String) async {
+        guard let store else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != old else { return }
+        do {
+            for recording in await allRecordings() where recording.speakerNames.values.contains(old) {
+                try await store.update(id: recording.id) { latest in
+                    for (label, current) in latest.speakerNames where current == old {
+                        if trimmed.isEmpty { latest.speakerNames[label] = nil } else { latest.speakerNames[label] = trimmed }
+                    }
+                }
+            }
+        } catch {
+            errorMessage = "Could not rename the person"
+        }
+        await reload()
+    }
+
+    private var isLearningVoices = false
+    private var voiceLearningFailed = Set<UUID>()
+
+    /// Runs by itself after the transcription queue and when the Speakers page opens. For recordings made before
+    /// voice prints (or whose prints are missing): finds the voices again in recordings that have named speakers,
+    /// and keeps a print for each label. Names and lines are not touched. One recording at a time; one that
+    /// fails is not retried until the app restarts.
+    func learnVoices() async {
+        guard let store, !isLearningVoices else { return }
+        isLearningVoices = true
+        defer { isLearningVoices = false }
+        for recording in await allRecordings() where recording.speakerPrints.isEmpty && !voiceLearningFailed.contains(recording.id) && !recording.speakerNames.isEmpty && !recording.transcriptSegments.isEmpty {
+            guard let url = await mediaURL(for: recording), !url.hasDirectoryPath else { continue }
+            let activity = begin(.learningVoices, recording: recording.id)
+            defer { end(activity) }
+            do {
+                let (spans, spanPrints) = try await SpeakerDiarizer.diarize(url)
+                let labelOf = recording.transcriptSegments.labels(for: spans)
+                var prints: [String: [Float]] = [:]
+                for (id, label) in labelOf { if let p = spanPrints[id] { prints[label] = p } }
+                try await store.update(id: recording.id) { $0.speakerPrints = prints }
+                if prints.isEmpty { voiceLearningFailed.insert(recording.id) } // nothing to keep: do not run it again every pass
+            } catch {
+                voiceLearningFailed.insert(recording.id)
+                Self.log.error("learning voices failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+        await reload()
     }
 
     /// Replaces the text of the latest summary with the user's own wording, and marks it as edited so a
@@ -744,7 +829,7 @@ final class LibraryController: ObservableObject {
     /// Set from Settings. The Summarize button always works; only the automatic summary waits.
     var holdSummariesForSpeakerNames = true
 
-    /// The summary that follows transcription. It waits while several speakers are still "Speaker N", because the
+    /// The summary that follows transcription. It waits while any speaker is still "Speaker N", because the
     /// summary uses their names for owners and decisions.
     private func summarizeAutomatically(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         if holdSummariesForSpeakerNames, recording.hasUnnamedSpeakers { return }
@@ -779,7 +864,6 @@ final class LibraryController: ObservableObject {
                 latest.generatedArtifacts.append(artifact)
                 latest.decisions = parsed.decisions
                 latest.openQuestions = parsed.openQuestions
-                latest.adoptSpeakerNames(parsed.speakers)
                 latest.actionItems = latest.actionItems.resummarized(with: parsed.actionItems.map { item in
                     ActionItem(text: item.text, owner: item.owner, dueDate: item.dueDate, recordingID: latest.id,
                                sourceSegmentID: latest.segmentID(atClock: item.at))
@@ -827,6 +911,7 @@ final class LibraryController: ObservableObject {
             }
             transcriptionQueueCompleted += 1
         }
+        await learnVoices()
     }
 
     /// Re-transcribes every recording with local media, regardless of its

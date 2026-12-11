@@ -16,11 +16,11 @@ public struct MeetingSummarizer {
 
     private static let basePrompt = """
     You summarize meeting and conversation transcripts. Each transcript line looks like "[14:32] Speaker 1: text", where [14:32] is the 24-hour time of day the line starts (the speaker part may be missing). Reply with only a JSON object, no prose, no markdown fence, matching exactly this shape:
-    {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null, "due": string or null, "at": string or null}], "openQuestions": [string], "speakers": {"Speaker 1": string}}
+    {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null, "due": string or null, "at": string or null}], "openQuestions": [string]}
     "title" is a short descriptive title for the recording. "summary" is a few sentences.
     "decisions" are things the speakers explicitly agreed or settled, not things only proposed or discussed. Say who decided when it is clear. "actionItems" are things someone committed to do or was asked to do; "text" says what, "owner" is who is responsible or null if unclear, "due" is a date as YYYY-MM-DD when one was stated or can be worked out from the recording date, else null, "at" is the time stamp of the line where it was said, copied without brackets. "openQuestions" are questions or issues raised and left unresolved.
-    "speakers" maps a speaker label to that person's real name, only when the transcript or the user's notes make the name clear; leave out any label you are unsure of. Use the name, not the label, in "owner".
-    Use empty arrays and an empty object when there is nothing to put in them. Never invent a decision, action item, name or date.
+    A speaker label may already be replaced by a real name in the transcript; use the name, not the label, in "owner".
+    Use empty arrays when there is nothing to put in them. Never invent a decision, action item, name or date.
     Do not assume the gender of anyone speaking or mentioned unless the transcript says it; otherwise use neutral wording (in Swedish, "personen" or "den som talar" rather than "hon" or "han").
     Speech-to-text often produces repeated filler, stock phrases, or sung lyrics from silence, noise, or music. If most of the transcript is like that rather than real speech, say so in one sentence in "summary", leave the arrays empty, and do not invent a topic or quote the filler.
     """
@@ -81,7 +81,8 @@ public struct MeetingSummarizer {
 
     public func summarize(transcript: String, language: String? = nil, notes: String? = nil, recordedOn: Date? = nil) async throws -> (summary: RecordingSummary, disposition: String) {
         let system = Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn)
-        let parts = Self.chunks(of: transcript, limit: Self.maximumSinglePassCharacters)
+        let limit = min(Self.maximumSinglePassCharacters, backend.maximumInputCharacters)
+        let parts = Self.chunks(of: transcript, limit: limit)
         guard parts.count > 1 else {
             let completion = try await backend.complete(system: system, transcript: transcript)
             return (RecordingSummary.parse(completion.text), completion.disposition)
@@ -91,10 +92,37 @@ public struct MeetingSummarizer {
             let completion = try await backend.complete(system: system, transcript: part)
             partials.append("Part \(index + 1) of \(parts.count):\n\(completion.text)")
         }
-        let merged = try await backend.complete(
-            system: Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn, merging: true),
-            transcript: partials.joined(separator: "\n\n")
-        )
-        return (RecordingSummary.parse(merged.text), merged.disposition)
+        let mergeSystem = Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn, merging: true)
+        // Merge in groups that fit the backend, and the merged groups again, until one call can take what is left.
+        // When groups cannot get smaller (each part alone fills one), the last call takes them all.
+        while true {
+            let groups = Self.groups(of: partials, limit: limit)
+            if groups.count == 1 || groups.count == partials.count {
+                let merged = try await backend.complete(system: mergeSystem, transcript: partials.joined(separator: "\n\n"))
+                return (RecordingSummary.parse(merged.text), merged.disposition)
+            }
+            var next: [String] = []
+            for (index, group) in groups.enumerated() {
+                let merged = try await backend.complete(system: mergeSystem, transcript: group.joined(separator: "\n\n"))
+                next.append("Part \(index + 1) of \(groups.count):\n\(merged.text)")
+            }
+            partials = next
+        }
+    }
+
+    /// Consecutive items packed into groups of at most `limit` characters (an item longer than that is a group alone).
+    static func groups(of items: [String], limit: Int) -> [[String]] {
+        var result: [[String]] = []
+        var size = 0
+        for item in items {
+            if let last = result.last, size + item.count + 2 <= limit {
+                result[result.count - 1] = last + [item]
+                size += item.count + 2
+            } else {
+                result.append([item])
+                size = item.count
+            }
+        }
+        return result
     }
 }

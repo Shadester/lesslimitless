@@ -25,17 +25,17 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 - ☁️ **Online transcription (optional)**: choose **Online** in Settings to send audio to ElevenLabs Scribe instead of running whisper on your Mac. It is much faster and returns speaker labels. It stays off until you save a key and agree to the upload.
 - ⏩ **Incremental transcription**: when a recording grows, only the new audio is transcribed.
 - 🧹 **Hallucination filters**: stock subtitle credits, repeated phrases, wrong-script gibberish and long unvoiced runs are dropped.
-- 🗣️ **Speakers**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Click a speaker at the top of the recording to rename them.
+- 🗣️ **Speakers**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers in the **Speakers** page (⌘3) or at the top of a recording. The automatic summary waits until every speaker has a name.
+- 🔊 **Voice prints**: naming a speaker keeps their voice print on your Mac (also with online transcription: the voice is analysed on your Mac). In later recordings the same voice gets the name guessed, and you confirm it. Older recordings are learned in the background.
 - 🙈 **Hide and delete lines**: hide a line, or delete it for real. In **Select** mode, click or shift-click lines and use the right-click menu.
 - 📝 **Summaries**: title, decisions, action items (owner, due date and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Right-click a task to add it to Reminders.
 - 📤 **Export**: copy the summary, tasks, transcript or any other part on its own, or save it as Markdown or plain text. Long recordings are summarized in parts and merged.
 - ✍️ **Write Cleanly**: rewrites a transcript as readable, correct text in the recording's language. The result is an editable card with a Copy button. The transcript stays as it is.
 - 🗂️ **Library and search**: notes, tags, tabs per recording (Transcript, Summary, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.
 - 🗓️ **Day recap**: **Recap** in the Day view sums up that day from its conversation summaries.
-- 💬 **Ask** (⌘6): find the moments that match your words, searched on your Mac. Turn on **Use AI to answer on the Ask page** in Settings to get a written answer with links to where it was said.
 - 🎧 **Mac capture**: ScreenCaptureKit system or per-app audio plus optional microphone, as recoverable CAF segments, mixed into one file for playback and transcription.
 - 🤖 **LLM-friendly CLI**: `lesslimitless` searches and edits the library as JSON, and ships with a Claude Code skill.
-- 🔌 **Optional LLM providers**: `claude` CLI, `codex` CLI, or an OpenAI-compatible HTTP endpoint (text only).
+- 🔌 **Optional LLM providers**: **Apple Intelligence** (the model built into macOS: on this Mac, nothing to download, small, the default when available), `claude` CLI, `codex` CLI, or an OpenAI-compatible HTTP endpoint (text only). For another model on this Mac, install [Ollama](https://ollama.com) (`brew install ollama`, `ollama pull gemma3:4b`, about 3.4 GB), pick the endpoint provider and set the model to `gemma3:4b`. Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384` so long parts are not cut off. Thinking is switched off for models on this Mac, so Qwen3.5 works too.
 
 ## How it works
 
@@ -100,7 +100,7 @@ Signed release DMG:
 ```sh
 ./scripts/build-macos.sh \
   --identity "Developer ID Application: Your Name (TEAMID)" \
-  --version 0.1.0 --build 1 --dmg --test
+  --version 0.2.0 --build 1 --dmg --test
 ```
 
 To notarize, create an `xcrun notarytool` Keychain profile first, then add `--notary-profile lesslimitless-notary --notarize`. The script embeds `libopus`, rewrites its load path, signs nested code first, verifies the signature and staples the result. It never stores Apple credentials.

@@ -63,19 +63,6 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(decoded.hiddenSegmentIDs, [music.id])
     }
 
-    func testAdoptingSpeakerNamesKeepsOnlyLabelsInTheTranscriptAndNeverOverwrites() {
-        var recording = LibraryRecording(
-            title: "T", source: .systemAudio,
-            transcriptSegments: [
-                TranscriptSegment(startTime: 0, endTime: 1, text: "a", speaker: "Speaker 1"),
-                TranscriptSegment(startTime: 1, endTime: 2, text: "b", speaker: "Speaker 2")
-            ],
-            speakerNames: ["Speaker 1": "Anna", "Erik": "Erik"]
-        )
-        recording.adoptSpeakerNames(["Speaker 1": "Annika", "Speaker 2": "Erik", "Erik": "Erik", "Speaker 9": "Ghost"])
-        XCTAssertEqual(recording.speakerNames, ["Speaker 1": "Anna", "Speaker 2": "Erik"])
-    }
-
     func testCleanTextIsFoundSeparatelyFromTheSummaryAndExported() {
         let recording = LibraryRecording(
             title: "T", source: .systemAudio,
@@ -222,18 +209,17 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(summary.actionItems, [ParsedActionItem(text: "File the ticket", owner: "Alice"), ParsedActionItem(text: "Follow up with QA")])
     }
 
-    func testRecordingSummaryParsesDecisionsDueDatesQuestionsAndSpeakers() {
+    func testRecordingSummaryParsesDecisionsDueDatesAndQuestions() {
         let parsed = RecordingSummary.parse(#"""
         {"summary":"s","decisions":["Ship Friday"],
          "actionItems":[{"text":"Send deck","owner":"Anna","due":"2026-12-11"},"Book room"],
-         "openQuestions":["Who pays?"],"speakers":{"Speaker 1":"Anna","Speaker 2":" "}}
+         "openQuestions":["Who pays?"]}
         """#)
         XCTAssertEqual(parsed.decisions, ["Ship Friday"])
         XCTAssertEqual(parsed.actionItems.map(\.owner), ["Anna", nil])
         XCTAssertNotNil(parsed.actionItems[0].dueDate)
         XCTAssertNil(parsed.actionItems[1].dueDate)
         XCTAssertEqual(parsed.openQuestions, ["Who pays?"])
-        XCTAssertEqual(parsed.speakers, ["Speaker 1": "Anna"], "a blank name is dropped")
     }
 
     func testRecordingSummaryParsesJSONWrappedInProseAndFence() {
@@ -574,7 +560,7 @@ final class ActionItemTests: XCTestCase {
         XCTAssertFalse(recording.has(.summary))
     }
 
-    func testSummaryWaitsOnlyForSeveralUnnamedSpeakers() {
+    func testSummaryWaitsForEveryUnnamedSpeaker() {
         func line(_ speaker: String?) -> TranscriptSegment { TranscriptSegment(startTime: 0, endTime: 1, text: "x", speaker: speaker) }
         var recording = LibraryRecording(title: "t", source: .systemAudio, transcriptSegments: [line("Speaker 1"), line("Speaker 2")])
         XCTAssertTrue(recording.hasUnnamedSpeakers)
@@ -582,7 +568,7 @@ final class ActionItemTests: XCTestCase {
         XCTAssertTrue(recording.hasUnnamedSpeakers)
         recording.speakerNames["Speaker 2"] = "Bo"
         XCTAssertFalse(recording.hasUnnamedSpeakers)
-        XCTAssertFalse(LibraryRecording(title: "t", source: .systemAudio, transcriptSegments: [line("Speaker 1"), line("Speaker 1")]).hasUnnamedSpeakers)
+        XCTAssertTrue(LibraryRecording(title: "t", source: .systemAudio, transcriptSegments: [line("Speaker 1"), line("Speaker 1")]).hasUnnamedSpeakers)
         XCTAssertFalse(LibraryRecording(title: "t", source: .systemAudio, transcriptSegments: [line(nil)]).hasUnnamedSpeakers)
     }
 

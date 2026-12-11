@@ -54,7 +54,7 @@ public struct OptionalLLMProvider: Sendable {
         }
         do {
             return try await perform(request, endpoint: endpoint, configuration: configuration, jsonMode: jsonMode)
-        } catch OptionalLLMProviderError.httpFailure(let status) where jsonMode && [400, 404, 422].contains(status) {
+        } catch OptionalLLMProviderError.httpFailure(let status) where jsonMode && [400, 404, 422, 501].contains(status) {
             // ponytail: response_format support varies across OpenAI-compatible
             // servers; retry once without it rather than failing the summary.
             return try await perform(request, endpoint: endpoint, configuration: configuration, jsonMode: false)
@@ -73,10 +73,14 @@ public struct OptionalLLMProvider: Sendable {
                 Message(role: "system", content: request.instruction),
                 Message(role: "user", content: request.transcript)
             ],
-            responseFormat: jsonMode ? ChatRequest.ResponseFormat(type: "json_object") : nil
+            responseFormat: jsonMode ? ChatRequest.ResponseFormat(type: "json_object") : nil,
+            // A model on this Mac that thinks first (Qwen3.5) takes minutes over a summary it does not need to think about.
+            // Only sent to a local server: other endpoints may reject a field they do not know.
+            reasoningEffort: Self.isLoopback(endpoint.host?.lowercased() ?? "") ? "none" : nil
         )
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 600 // a local model may need minutes to load and to think; the default is 60 s
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let key = configuration.apiKey, !key.isEmpty {
             urlRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -121,9 +125,10 @@ private struct ChatRequest: Codable {
     let model: String
     let messages: [Message]
     var responseFormat: ResponseFormat?
+    var reasoningEffort: String?
 
     struct ResponseFormat: Codable { let type: String }
-    enum CodingKeys: String, CodingKey { case model, messages, responseFormat = "response_format" }
+    enum CodingKeys: String, CodingKey { case model, messages, responseFormat = "response_format", reasoningEffort = "reasoning_effort" }
 }
 
 private struct Message: Codable {

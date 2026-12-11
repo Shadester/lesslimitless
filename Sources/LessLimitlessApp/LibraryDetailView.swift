@@ -489,6 +489,13 @@ struct LibraryDetailView: View {
                         Task { await library.renameSpeaker(of: draft.id, label: label, to: name) }
                     }
                     .frame(width: 180)
+                    if draft.guessedSpeakerLabels.contains(label) {
+                        Button("Confirm", systemImage: "checkmark.circle") {
+                            Task { await library.confirmSpeaker(of: draft.id, label: label) }
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Guessed from the voice. Confirm the name, or type another.")
+                    }
                     let allHidden = lines.allSatisfy { draft.hiddenSegmentIDs.contains($0.id) }
                     Button(allHidden ? "Show lines" : "Hide lines", systemImage: allHidden ? "eye" : "eye.slash") {
                         Task { await library.setHidden(Set(lines.map(\.id)), !allHidden, in: draft.id) }
@@ -500,7 +507,7 @@ struct LibraryDetailView: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            Text("Names show on every line from that speaker, and Summarize Again uses them. If one person was split into two speakers, use Merge into… on one of them. Hidden lines stay in the transcript but are left out of summaries and exports.")
+            Text("Names show on every line from that speaker, and Summarize Again uses them. A name marked “Confirm” was guessed from the voice. If one person was split into two speakers, use Merge into… on one of them. Hidden lines stay in the transcript but are left out of summaries and exports.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding()
@@ -877,7 +884,7 @@ struct LibraryDetailView: View {
 }
 
 /// A name field that saves when you press Return or click away, and follows the stored name when it changes elsewhere.
-private struct SpeakerNameField: View {
+struct SpeakerNameField: View {
     let name: String
     let save: (String) -> Void
     @State private var text: String
