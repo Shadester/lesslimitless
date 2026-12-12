@@ -121,14 +121,12 @@ public struct CLISummaryBackend: SummaryBackend {
             return SummaryCompletion(text: payload.result, disposition: tool.disposition)
 
         case .codex:
-            let schemaURL = workingDirectory.appendingPathComponent("schema.json")
             let outputURL = workingDirectory.appendingPathComponent("last-message.txt")
-            try Self.summarySchema.write(to: schemaURL, atomically: true, encoding: .utf8)
             _ = try await run(
                 arguments: [
                     "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
                     "-s", "read-only", "-C", workingDirectory.path,
-                    "--output-schema", schemaURL.path, "--output-last-message", outputURL.path,
+                    "--output-last-message", outputURL.path,
                     system
                 ],
                 workingDirectory: workingDirectory,
@@ -210,18 +208,6 @@ public struct CLISummaryBackend: SummaryBackend {
     /// Only `result` is read from claude's `--output-format json`; the rest
     /// (cost, timing, session id, …) is ignored and simply not decoded.
     private struct ClaudePrintResult: Decodable { let result: String }
-
-    private static let summarySchema = """
-    {"type":"object","required":["summary"],"properties":{
-    "title":{"type":"string"},
-    "summary":{"type":"string"},
-    "decisions":{"type":"array","items":{"type":"string"}},
-    "actionItems":{"type":"array","items":{"type":"object","required":["text"],"properties":{"text":{"type":"string"},"owner":{"type":["string","null"]},"at":{"type":["string","null"]}}}},
-    "openQuestions":{"type":"array","items":{"type":"string"}},
-    "notesLabel":{"type":"string"},
-    "notes":{"type":"array","items":{"type":"string"}}
-    }}
-    """
 }
 
 private final class BoundedSummaryOutput: @unchecked Sendable {
