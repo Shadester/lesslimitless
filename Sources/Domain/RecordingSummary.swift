@@ -3,31 +3,18 @@ import Foundation
 public struct ParsedActionItem: Sendable, Hashable {
     public let text: String
     public let owner: String?
-    /// "YYYY-MM-DD" as the model wrote it, or nil.
-    public let due: String?
-
     /// The time stamp of the transcript line it came from ("14:32"), as the model copied it.
     public let at: String?
 
-    public init(text: String, owner: String? = nil, due: String? = nil, at: String? = nil) {
+    public init(text: String, owner: String? = nil, at: String? = nil) {
         self.text = text
         self.owner = owner
-        self.due = due
         self.at = at
-    }
-
-    /// `due` as a date in the user's time zone; nil when absent or not a plain date.
-    public var dueDate: Date? {
-        guard let due else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withFullDate]
-        formatter.timeZone = .current
-        return formatter.date(from: due.trimmingCharacters(in: .whitespaces))
     }
 }
 
 extension ParsedActionItem: Decodable {
-    private enum CodingKeys: String, CodingKey { case text, owner, due, at }
+    private enum CodingKeys: String, CodingKey { case text, owner, at }
 
     public init(from decoder: Decoder) throws {
         if let single = try? decoder.singleValueContainer(), let text = try? single.decode(String.self) {
@@ -38,7 +25,6 @@ extension ParsedActionItem: Decodable {
         self.init(
             text: try container.decode(String.self, forKey: .text),
             owner: try container.decodeIfPresent(String.self, forKey: .owner),
-            due: try container.decodeIfPresent(String.self, forKey: .due),
             at: try container.decodeIfPresent(String.self, forKey: .at)
         )
     }

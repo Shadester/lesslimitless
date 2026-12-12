@@ -20,7 +20,6 @@ enum Reminders {
         reminder.calendar = list
         reminder.title = item.text
         reminder.notes = recording.map { "From “\($0.title)”, \($0.startedAt.formatted(date: .abbreviated, time: .shortened))" }
-        reminder.dueDateComponents = item.dueDate.map { Calendar.current.dateComponents([.year, .month, .day], from: $0) }
         try store.save(reminder, commit: true)
     }
 }

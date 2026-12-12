@@ -149,7 +149,6 @@ struct TaskView: Encodable {
     let text: String
     let state: String
     let owner: String?
-    let dueDate: Date?
     let recordingID: UUID
     let recordingTitle: String
     let recordingStartedAt: Date
@@ -159,7 +158,6 @@ struct TaskView: Encodable {
         text = item.text
         state = item.state.rawValue
         owner = item.owner
-        dueDate = item.dueDate
         recordingID = recording.id
         recordingTitle = recording.title
         recordingStartedAt = recording.startedAt

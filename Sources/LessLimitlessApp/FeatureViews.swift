@@ -761,10 +761,6 @@ struct TaskRow: View {
                         .onTapGesture(count: 2, perform: beginEdit)
                 }
                 HStack(spacing: 6) {
-                    if let due = task.dueDate {
-                        Text("Due \(due.formatted(date: .abbreviated, time: .omitted))")
-                            .foregroundStyle(!isCompleted && due < Calendar.current.startOfDay(for: .now) ? Color.red : Color.secondary)
-                    }
                     if let owner = task.owner { Text(owner) }
                     if task.sentToReminders == true { Label("In Reminders", systemImage: "bell") }
                     if let showSource { Button("Show in transcript", action: showSource).buttonStyle(.link) }

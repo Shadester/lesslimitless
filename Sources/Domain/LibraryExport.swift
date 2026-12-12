@@ -48,7 +48,6 @@ public extension LibraryRecording {
         case .actionItems:
             return actionItems.map { item in
                 "- [\(item.state == .completed ? "x" : " ")] \(item.text)" + (item.owner.map { " (\($0))" } ?? "")
-                    + (item.dueDate.map { ", due \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "")
             }
         case .openQuestions: return openQuestions.map { "- \($0)" }
         case .notes: return notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [notes]

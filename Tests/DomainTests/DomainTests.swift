@@ -209,16 +209,14 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(summary.actionItems, [ParsedActionItem(text: "File the ticket", owner: "Alice"), ParsedActionItem(text: "Follow up with QA")])
     }
 
-    func testRecordingSummaryParsesDecisionsDueDatesAndQuestions() {
+    func testRecordingSummaryParsesDecisionsActionItemsAndQuestions() {
         let parsed = RecordingSummary.parse(#"""
         {"summary":"s","decisions":["Ship Friday"],
-         "actionItems":[{"text":"Send deck","owner":"Anna","due":"2026-12-11"},"Book room"],
+         "actionItems":[{"text":"Send deck","owner":"Anna"},"Book room"],
          "openQuestions":["Who pays?"]}
         """#)
         XCTAssertEqual(parsed.decisions, ["Ship Friday"])
         XCTAssertEqual(parsed.actionItems.map(\.owner), ["Anna", nil])
-        XCTAssertNotNil(parsed.actionItems[0].dueDate)
-        XCTAssertNil(parsed.actionItems[1].dueDate)
         XCTAssertEqual(parsed.openQuestions, ["Who pays?"])
     }
 

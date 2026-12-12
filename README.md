@@ -28,7 +28,7 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 - 🗣️ **Speakers**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers in the **Speakers** page (⌘3) or at the top of a recording. The automatic summary waits until every speaker has a name.
 - 🔊 **Voice prints**: naming a speaker keeps their voice print on your Mac (also with online transcription: the voice is analysed on your Mac). In later recordings the same voice gets the name guessed, and you confirm it. Older recordings are learned in the background.
 - 🙈 **Hide and delete lines**: hide a line, or delete it for real. In **Select** mode, click or shift-click lines and use the right-click menu.
-- 📝 **Summaries**: title, decisions, action items (owner, due date and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Right-click a task to add it to Reminders.
+- 📝 **Summaries**: title, decisions, action items (owner and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Right-click a task to add it to Reminders.
 - 📤 **Export**: copy the summary, tasks, transcript or any other part on its own, or save it as Markdown or plain text. Long recordings are summarized in parts and merged.
 - ✍️ **Write Cleanly**: rewrites a transcript as readable, correct text in the recording's language. The result is an editable card with a Copy button. The transcript stays as it is.
 - 🗂️ **Library and search**: notes, tags, tabs per recording (Transcript, Summary, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.

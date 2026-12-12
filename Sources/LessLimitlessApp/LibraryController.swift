@@ -865,7 +865,7 @@ final class LibraryController: ObservableObject {
                 latest.decisions = parsed.decisions
                 latest.openQuestions = parsed.openQuestions
                 latest.actionItems = latest.actionItems.resummarized(with: parsed.actionItems.map { item in
-                    ActionItem(text: item.text, owner: item.owner, dueDate: item.dueDate, recordingID: latest.id,
+                    ActionItem(text: item.text, owner: item.owner, recordingID: latest.id,
                                sourceSegmentID: latest.segmentID(atClock: item.at))
                 })
                 if let title = parsed.title, latest.hasGeneratedTitle {
@@ -1222,7 +1222,7 @@ extension LibraryController {
         let allTranscribed = chosen.allSatisfy { $0.processingState == .ready }
         let transcript = zip(chosen, [0.0] + plan.offsets).flatMap { recording, offset in recording.transcriptSegments.shifted(by: offset) }
         let items = chosen.flatMap(\.actionItems).map {
-            ActionItem(id: $0.id, text: $0.text, owner: $0.owner, dueDate: $0.dueDate, state: $0.state, recordingID: first.id, sourceSegmentID: $0.sourceSegmentID, editedFrom: $0.editedFrom, sentToReminders: $0.sentToReminders)
+            ActionItem(id: $0.id, text: $0.text, owner: $0.owner, state: $0.state, recordingID: first.id, sourceSegmentID: $0.sourceSegmentID, editedFrom: $0.editedFrom, sentToReminders: $0.sentToReminders)
         }
         let notes = chosen.map(\.notes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         var tags: [String] = []

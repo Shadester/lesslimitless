@@ -16,9 +16,9 @@ public struct MeetingSummarizer {
 
     private static let basePrompt = """
     You summarize meeting and conversation transcripts. Each transcript line looks like "[14:32] Speaker 1: text", where [14:32] is the 24-hour time of day the line starts (the speaker part may be missing). Reply with only a JSON object, no prose, no markdown fence, matching exactly this shape:
-    {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null, "due": string or null, "at": string or null}], "openQuestions": [string]}
+    {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null, "at": string or null}], "openQuestions": [string]}
     "title" is a short descriptive title for the recording. "summary" is a few sentences.
-    "decisions" are things the speakers explicitly agreed or settled, not things only proposed or discussed. Say who decided when it is clear. "actionItems" are things someone committed to do or was asked to do; "text" says what, "owner" is who is responsible or null if unclear, "due" is a date as YYYY-MM-DD when one was stated or can be worked out from the recording date, else null, "at" is the time stamp of the line where it was said, copied without brackets. "openQuestions" are questions or issues raised and left unresolved.
+    "decisions" are things the speakers explicitly agreed or settled, not things only proposed or discussed. Say who decided when it is clear. "actionItems" are things someone committed to do or was asked to do; "text" says what, "owner" is who is responsible or null if unclear, "at" is the time stamp of the line where it was said, copied without brackets. "openQuestions" are questions or issues raised and left unresolved.
     A speaker label may already be replaced by a real name in the transcript; use the name, not the label, in "owner".
     Use empty arrays when there is nothing to put in them. Never invent a decision, action item, name or date.
     Do not assume the gender of anyone speaking or mentioned unless the transcript says it; otherwise use neutral wording (in Swedish, "personen" or "den som talar" rather than "hon" or "han").

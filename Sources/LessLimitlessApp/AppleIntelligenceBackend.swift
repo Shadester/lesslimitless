@@ -24,8 +24,6 @@ private struct GeneratedActionItem {
     var text: String
     @Guide(description: "Who is responsible, or an empty string when unclear")
     var owner: String
-    @Guide(description: "A date as YYYY-MM-DD when one was stated, otherwise an empty string")
-    var due: String
     @Guide(description: "The time stamp of the line where it was said, like 14:32, or an empty string")
     var at: String
 }
@@ -93,7 +91,7 @@ struct AppleIntelligenceBackend: SummaryBackend {
             "title": made.title,
             "summary": made.summary,
             "decisions": made.decisions,
-            "actionItems": made.actionItems.map { ["text": $0.text, "owner": nullable($0.owner), "due": nullable($0.due), "at": nullable($0.at)] },
+            "actionItems": made.actionItems.map { ["text": $0.text, "owner": nullable($0.owner), "at": nullable($0.at)] },
             "openQuestions": made.openQuestions,
         ]
         return (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) } ?? ""
