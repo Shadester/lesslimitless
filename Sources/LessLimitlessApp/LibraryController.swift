@@ -33,8 +33,10 @@ final class LibraryController: ObservableObject {
     private var deletedEncounters: DeletedEncounterRegistry
 
     init() {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LessLimitless", isDirectory: true)
+        // LESSLIMITLESS_LIBRARY: use another folder, for screenshots and tests, so the real library is never touched.
+        let root = ProcessInfo.processInfo.environment["LESSLIMITLESS_LIBRARY"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("LessLimitless", isDirectory: true)
         rootURL = root
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
         do { store = try LocalLibraryStore(rootURL: root) }
