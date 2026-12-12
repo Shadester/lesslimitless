@@ -84,12 +84,12 @@ public struct MeetingSummarizer {
         let limit = min(Self.maximumSinglePassCharacters, backend.maximumInputCharacters)
         let parts = Self.chunks(of: transcript, limit: limit)
         guard parts.count > 1 else {
-            let completion = try await backend.complete(system: system, transcript: transcript)
-            return (RecordingSummary.parse(completion.text), completion.disposition)
+            let completion = try await backend.completeSummary(system: system, transcript: transcript)
+            return (try Self.parse(completion.text), completion.disposition)
         }
         var partials: [String] = []
         for (index, part) in parts.enumerated() {
-            let completion = try await backend.complete(system: system, transcript: part)
+            let completion = try await backend.completeSummary(system: system, transcript: part)
             partials.append("Part \(index + 1) of \(parts.count):\n\(completion.text)")
         }
         let mergeSystem = Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn, merging: true)
@@ -98,16 +98,23 @@ public struct MeetingSummarizer {
         while true {
             let groups = Self.groups(of: partials, limit: limit)
             if groups.count == 1 || groups.count == partials.count {
-                let merged = try await backend.complete(system: mergeSystem, transcript: partials.joined(separator: "\n\n"))
-                return (RecordingSummary.parse(merged.text), merged.disposition)
+                let merged = try await backend.completeSummary(system: mergeSystem, transcript: partials.joined(separator: "\n\n"))
+                return (try Self.parse(merged.text), merged.disposition)
             }
             var next: [String] = []
             for (index, group) in groups.enumerated() {
-                let merged = try await backend.complete(system: mergeSystem, transcript: group.joined(separator: "\n\n"))
+                let merged = try await backend.completeSummary(system: mergeSystem, transcript: group.joined(separator: "\n\n"))
                 next.append("Part \(index + 1) of \(groups.count):\n\(merged.text)")
             }
             partials = next
         }
+    }
+
+    /// A reply that is JSON-looking but unreadable is an error, not a summary: saving it would show the raw JSON as the text.
+    static func parse(_ text: String) throws -> RecordingSummary {
+        let summary = RecordingSummary.parse(text)
+        if summary.summary.hasPrefix("{") || summary.summary.hasPrefix("```") { throw SummaryBackendError.malformedOutput }
+        return summary
     }
 
     /// Consecutive items packed into groups of at most `limit` characters (an item longer than that is a group alone).

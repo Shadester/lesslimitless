@@ -82,7 +82,7 @@ public struct RecordingSummary: Sendable, Hashable {
         return RecordingSummary(
             title: (title?.isEmpty ?? true) ? nil : title,
             summary: summaryText,
-            decisions: dto.decisions ?? [],
+            decisions: dto.decisions?.map(\.text) ?? [],
             actionItems: dto.actionItems ?? [],
             openQuestions: dto.openQuestions ?? []
         )
@@ -95,10 +95,21 @@ public struct RecordingSummary: Sendable, Hashable {
         return String(text[open...close])
     }
 
+    /// A decision as text, or as an object a model made up ({"decision": "...", "who": "..."}).
+    private struct Decision: Decodable {
+        let text: String
+        private enum Keys: String, CodingKey { case decision, text }
+        init(from decoder: Decoder) throws {
+            if let single = try? decoder.singleValueContainer().decode(String.self) { text = single; return }
+            let keyed = try decoder.container(keyedBy: Keys.self)
+            text = try keyed.decodeIfPresent(String.self, forKey: .decision) ?? keyed.decode(String.self, forKey: .text)
+        }
+    }
+
     private struct DTO: Decodable {
         let title: String?
         let summary: String?
-        let decisions: [String]?
+        let decisions: [Decision]?
         let actionItems: [ParsedActionItem]?
         let openQuestions: [String]?
     }

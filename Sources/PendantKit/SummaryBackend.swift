@@ -33,10 +33,16 @@ public protocol SummaryBackend: Sendable {
     func complete(system: String, transcript: String) async throws -> SummaryCompletion
     /// The most transcript text one `complete` call can take. Small on-device models need long recordings cut up more.
     var maximumInputCharacters: Int { get }
+    /// `complete` for the summary prompt, whose reply is the summary JSON. A backend that can force its output into
+    /// that shape does so here, so a small model cannot send broken JSON. By default the same as `complete`.
+    func completeSummary(system: String, transcript: String) async throws -> SummaryCompletion
 }
 
 extension SummaryBackend {
     public var maximumInputCharacters: Int { 40_000 }
+    public func completeSummary(system: String, transcript: String) async throws -> SummaryCompletion {
+        try await complete(system: system, transcript: transcript)
+    }
 }
 
 /// Wraps the existing OpenAI-compatible transport. `jsonMode` is always on

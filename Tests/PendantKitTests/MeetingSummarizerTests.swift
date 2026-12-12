@@ -117,3 +117,32 @@ extension MeetingSummarizerTests {
         XCTAssertTrue(backend.inputs.dropLast().allSatisfy { $0.count <= 300 }) // only the last merge may take all that is left
     }
 }
+
+private struct FixedReplyBackend: SummaryBackend {
+    let reply: String
+    func complete(system: String, transcript: String) async throws -> SummaryCompletion { SummaryCompletion(text: reply, disposition: "test") }
+}
+
+extension MeetingSummarizerTests {
+    func testUnreadableJSONIsAnErrorNotASummary() async {
+        // braces closed too early, as a small model wrote it
+        let broken = #"{"title": "T", "summary": "S", "decisions": [{"decision": "D"}]}, "actionItems": []}"#
+        do {
+            _ = try await MeetingSummarizer(backend: FixedReplyBackend(reply: broken)).summarize(transcript: "hej")
+            XCTFail("expected malformedOutput")
+        } catch {
+            XCTAssertEqual(error as? SummaryBackendError, .malformedOutput)
+        }
+    }
+
+    func testPlainTextReplyIsStillASummary() async throws {
+        let result = try await MeetingSummarizer(backend: FixedReplyBackend(reply: "A short plain answer.")).summarize(transcript: "hej")
+        XCTAssertEqual(result.summary.summary, "A short plain answer.")
+    }
+
+    func testDecisionsAsObjectsAreReadAsText() async throws {
+        let reply = #"{"summary":"S","decisions":[{"decision":"Ship Friday","who":"Erik"},"Book room"]}"#
+        let result = try await MeetingSummarizer(backend: FixedReplyBackend(reply: reply)).summarize(transcript: "hej")
+        XCTAssertEqual(result.summary.decisions, ["Ship Friday", "Book room"])
+    }
+}
