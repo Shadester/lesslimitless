@@ -73,10 +73,15 @@ final class AppSettingsController: ObservableObject {
     @Published var onlineKeyDraft = ""
     @Published private(set) var statusMessage: String?
     @Published private(set) var downloadingModel: WhisperModel?
+    /// True while what is downloading is the model's Core ML encoder, not the model itself.
+    @Published private(set) var downloadingEncoder = false
     @Published private(set) var downloadProgress = 0.0
+    /// True while whisper.cpp loads the Core ML encoder once so macOS compiles it, instead of the first transcription doing it.
+    @Published private(set) var preparingModel = false
 
     private let defaults = UserDefaults.standard
     private enum Keys {
+        static let warmedEncoder = "LessLimitless.warmedEncoder"
         static let whisperExecutable = "LessLimitless.whisperExecutable"
         static let whisperModel = "LessLimitless.whisperModel"
         static let transcriptionLanguage = "LessLimitless.transcriptionLanguage"
@@ -354,6 +359,58 @@ final class AppSettingsController: ObservableObject {
         }
         whisperModelPath = Self.modelStore.url(for: model).path
         statusMessage = "\(model.title) model selected"
+    }
+
+    func isEncoderInstalled(_ model: WhisperModel) -> Bool { Self.modelStore.isEncoderInstalled(model) }
+
+    /// Downloads the Core ML encoder that sits next to `model`: whisper.cpp then runs its encoder on the Neural Engine,
+    /// which is about twice as fast overall. Only when the user asks (Speed Up): without it the GPU (Metal) is used,
+    /// so a failure here costs speed and nothing else.
+    func downloadEncoder(_ model: WhisperModel) async {
+        guard downloadingModel == nil else { return }
+        downloadingModel = model
+        downloadingEncoder = true
+        downloadProgress = 0
+        statusMessage = "Downloading the Neural Engine encoder (\(model.encoderSizeLabel))…"
+        defer { downloadingModel = nil; downloadingEncoder = false }
+        do {
+            try await Self.modelStore.downloadEncoder(model) { [weak self] fraction in
+                Task { @MainActor in self?.downloadProgress = fraction }
+            }
+        } catch {
+            statusMessage = "Could not download the Neural Engine encoder; transcription will use the GPU"
+            return
+        }
+        statusMessage = "Neural Engine encoder installed"
+        await warmUpEncoderIfNeeded()
+    }
+
+    /// The first time the encoder is used, macOS compiles it for the Neural Engine, which takes about half a minute and
+    /// is kept for this macOS version. Doing it here, in the background, keeps that wait out of a transcription. It runs
+    /// again after a macOS update, which is when the kept copy is gone.
+    func warmUpEncoderIfNeeded() async {
+        guard !preparingModel, whisperExecutableIsUsable, !whisperModelPath.isEmpty,
+              let model = WhisperModel.allCases.first(where: isSelected), Self.modelStore.isEncoderInstalled(model) else { return }
+        let marker = "\(ProcessInfo.processInfo.operatingSystemVersionString)|\(model.fileName)"
+        guard defaults.string(forKey: Keys.warmedEncoder) != marker else { return }
+        preparingModel = true
+        defer { preparingModel = false }
+        let executable = URL(fileURLWithPath: whisperExecutablePath), modelPath = whisperModelPath
+        let done = await Task.detached(priority: .utility) { () -> Bool in
+            // A second of silence is enough: whisper.cpp loads the encoder before it looks at the audio.
+            let wav = FileManager.default.temporaryDirectory.appendingPathComponent("warm-up-\(UUID().uuidString).wav")
+            defer { try? FileManager.default.removeItem(at: wav) }
+            guard (try? WhisperLanguageDetector.wavFile(pcm16: Data(count: 32_000), sampleRate: 16_000).write(to: wav)) != nil else { return false }
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = ["-m", modelPath, "-f", wav.path, "-l", "en", "-nt", "-np"]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch { return false }
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        }.value
+        if done { defaults.set(marker, forKey: Keys.warmedEncoder) }
     }
 }
 private enum Keychain {

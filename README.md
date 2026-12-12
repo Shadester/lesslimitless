@@ -74,10 +74,10 @@ Only the raw pages are the source of truth. Exports, transcripts and summaries c
 
 - macOS 26+
 - Xcode 26.4+ (Swift 5.9+ tools, macOS 26 SDK)
-- [libopus](https://opus-codec.org/), pkg-config, and whisper.cpp with its ggml and libomp (the app bundle copies them from Homebrew, and release builds include them):
+- [libopus](https://opus-codec.org/), pkg-config and CMake. The build script compiles whisper.cpp from source (a pinned release, with Core ML so the encoder can run on the Neural Engine) the first time, which takes a few minutes, and reuses it after that:
 
   ```sh
-  brew install opus pkg-config whisper.cpp ggml libomp
+  brew install opus pkg-config cmake
   ```
 
 The portable core (everything except `LessLimitlessApp`) also builds and tests on Linux:

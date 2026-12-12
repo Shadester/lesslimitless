@@ -16,7 +16,7 @@ jobs:
         with:
           xcode-version: latest
       - name: Install native dependencies
-        run: brew install opus pkg-config whisper.cpp ggml libomp
+        run: brew install opus pkg-config cmake
       - name: Set keychain path
         run: echo "KEYCHAIN_PATH=$RUNNER_TEMP/lesslimitless-signing.keychain-db" >> "$GITHUB_ENV"
       - name: Import Developer ID certificate

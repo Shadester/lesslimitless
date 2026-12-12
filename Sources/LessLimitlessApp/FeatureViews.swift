@@ -986,6 +986,10 @@ struct WhisperModelPicker: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(model.title) (\(model.sizeLabel))").fontWeight(.medium)
                         Text(model.summary).font(.caption).foregroundStyle(.secondary)
+                        if settings.isSelected(model), settings.isInstalled(model), !settings.isEncoderInstalled(model) {
+                            Text("Speed Up downloads a \(model.encoderSizeLabel) encoder that runs the first step on the Neural Engine instead of the GPU, about twice as fast.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     if settings.downloadingModel == model {
@@ -996,7 +1000,14 @@ struct WhisperModelPicker: View {
                                 .frame(width: 36, alignment: .trailing)
                         }
                     } else if settings.isSelected(model) {
-                        Label("In use", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            if settings.isInstalled(model), !settings.isEncoderInstalled(model) {
+                                Button("Speed Up (\(model.encoderSizeLabel))") { Task { await settings.downloadEncoder(model) } }
+                                    .disabled(settings.downloadingModel != nil)
+                                    .help("Download the Neural Engine encoder: transcription gets about twice as fast")
+                            }
+                            Label("In use", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                        }
                     } else {
                         Button(settings.isInstalled(model) ? "Use" : "Download") {
                             Task { await settings.useModel(model) }

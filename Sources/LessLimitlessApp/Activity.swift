@@ -119,9 +119,10 @@ struct SidebarActivity: View {
             if let phase = sync.phase {
                 simple(phase == .reading ? "Reading the pendant… \(client.syncPagesReceived) pages" : "Importing recordings…")
             }
+            if settings.preparingModel { simple("Preparing the speech model…") }
             if let model = settings.downloadingModel {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Downloading \(model.title) model \(settings.downloadProgress.formatted(.percent.precision(.fractionLength(0))))").lineLimit(1)
+                    Text("Downloading \(model.title) \(settings.downloadingEncoder ? "encoder" : "model") \(settings.downloadProgress.formatted(.percent.precision(.fractionLength(0))))").lineLimit(1)
                     ProgressView(value: settings.downloadProgress)
                 }.font(.caption)
             }

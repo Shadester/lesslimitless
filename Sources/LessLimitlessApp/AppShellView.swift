@@ -49,6 +49,7 @@ struct AppShellView: View {
             if !shown, navigation.destination == .record { navigation.destination = .library }
         }
         .task(id: client.state) { await autoSync() }
+        .task { await settings.warmUpEncoderIfNeeded() }
     }
 
     @ViewBuilder

@@ -15,7 +15,7 @@ A local-first macOS 26 app for the Limitless Pendant: SwiftUI, SwiftPM (no Xcode
 
 ```sh
 swift test                         # what CI runs
-./scripts/build-macos.sh --debug   # dist/Less Limitless.app; needs brew install opus pkg-config whisper.cpp ggml libomp
+./scripts/build-macos.sh --debug   # dist/Less Limitless.app; needs brew install opus pkg-config cmake
 ```
 
 - The process is named `LessLimitlessApp`, not "Less Limitless". Quit it with `pkill -x LessLimitlessApp` before relaunching. Otherwise `open` just focuses the old copy and you test stale code.
@@ -64,4 +64,5 @@ gh secret set SPARKLE_ED_PRIVATE_KEY < sparkle.key && rm sparkle.key
 - Names for speakers come only from the user and from voice prints (a guess marked in `guessedSpeakerLabels`, never used to train). Summaries do not suggest names. The automatic summary waits until every speaker has a name.
 - The FluidAudio diarizer runs on every transcription, also with online transcription, to make the voice prints. Prints map to labels by time overlap (`labels(for:)`).
 - Action items have no due dates.
+- **whisper.cpp is built from source** by `scripts/build-macos.sh` (tag in `WHISPER_TAG`, cached in `.build/`), with Core ML and `WHISPER_COREML_ALLOW_FALLBACK`. Homebrew's build has no Core ML. When `ggml-<model>-encoder.mlmodelc` sits next to the model the encoder runs on the Neural Engine (about twice as fast); without it the GPU is used. Without the fallback flag whisper-cli refuses to start when the folder is missing. The encoder is opt-in (the Speed Up button in Settings), never downloaded automatically; the default is the GPU (Metal). macOS compiles the encoder the first time it is used (about 25 s, cached per macOS build), so `AppSettingsController.warmUpEncoderIfNeeded` does that in the background.
 - **Pendant audio is a cache.** `RawPageVault` (Opus pages) is the source; `PendantAudio/<id>.wav.export` is decoded from it. Sync (`describeForLibrary`) decodes nothing. `LibraryController.mediaURL(for:)` rebuilds a missing WAV (`exportEncounter`), and `prunePendantAudio` keeps the folder under 200 MB, deleting only audio the vault can rebuild. Never read a WAV path without going through `mediaURL`.

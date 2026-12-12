@@ -105,7 +105,7 @@ public enum WhisperLanguageDetector {
         return nil
     }
 
-    static func wavFile(pcm16: Data, sampleRate: Int) -> Data {
+    public static func wavFile(pcm16: Data, sampleRate: Int) -> Data {
         wavHeader(byteCount: pcm16.count, sampleRate: sampleRate) + pcm16
     }
 

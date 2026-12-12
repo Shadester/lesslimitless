@@ -41,6 +41,66 @@ final class WhisperModelStoreTests: XCTestCase {
         XCTAssertEqual(try WhisperModelStore.sha256(ofFileAt: file), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     }
 
+    /// A zip like the published ones: the encoder folder, plus the `__MACOSX` entries macOS adds.
+    private func makeEncoderZip(for model: WhisperModel, files: [String] = ["coremldata.bin", "weights/weight.bin"]) throws -> (zip: URL, sha256: String) {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("enc-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: work) }
+        for name in files { try touch(work.appendingPathComponent(model.encoderFolderName).appendingPathComponent(name)) }
+        try touch(work.appendingPathComponent("__MACOSX/._\(model.encoderFolderName)"))
+        let zip = work.appendingPathComponent("encoder.zip")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        process.currentDirectoryURL = work
+        process.arguments = ["-q", "-r", zip.path, model.encoderFolderName, "__MACOSX"]
+        try process.run()
+        process.waitUntilExit()
+        // The store deletes the zip it installs, so it works on a copy.
+        let copy = work.appendingPathComponent("copy.zip")
+        try FileManager.default.copyItem(at: zip, to: copy)
+        return (copy, try WhisperModelStore.sha256(ofFileAt: copy))
+    }
+
+    func testEncoderInstallUnpacksTheFolderNextToTheModelAndLeavesNothingBehind() throws {
+        let (store, dir) = try makeStore()
+        let (zip, sha) = try makeEncoderZip(for: .small)
+        XCTAssertFalse(store.isEncoderInstalled(.small))
+        try store.installEncoder(downloadedFile: zip, as: .small, sha256: sha)
+        XCTAssertTrue(store.isEncoderInstalled(.small))
+        XCTAssertEqual(store.encoderURL(for: .small).lastPathComponent, "ggml-small-encoder.mlmodelc")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.encoderURL(for: .small).appendingPathComponent("weights/weight.bin").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: zip.path), "the zip is deleted")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["ggml-small-encoder.mlmodelc"], "no __MACOSX and no staging folder")
+    }
+
+    func testEncoderInstallRejectsAWrongChecksumAndABrokenArchive() throws {
+        let (store, dir) = try makeStore()
+        let (zip, _) = try makeEncoderZip(for: .small)
+        XCTAssertThrowsError(try store.installEncoder(downloadedFile: zip, as: .small)) { XCTAssertEqual($0 as? WhisperModelError, .checksumMismatch) }
+        XCTAssertFalse(store.isEncoderInstalled(.small))
+
+        let (empty, sha) = try makeEncoderZip(for: .small, files: ["notes.txt"]) // no coremldata.bin
+        XCTAssertThrowsError(try store.installEncoder(downloadedFile: empty, as: .small, sha256: sha)) { XCTAssertEqual($0 as? WhisperModelError, .badEncoderArchive) }
+        XCTAssertFalse(store.isEncoderInstalled(.small))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [], "a bad archive leaves no folder behind")
+    }
+
+    func testASecondEncoderInstallReplacesTheFirst() throws {
+        let (store, _) = try makeStore()
+        let first = try makeEncoderZip(for: .small, files: ["coremldata.bin", "old.bin"])
+        try store.installEncoder(downloadedFile: first.zip, as: .small, sha256: first.sha256)
+        let second = try makeEncoderZip(for: .small, files: ["coremldata.bin", "new.bin"])
+        try store.installEncoder(downloadedFile: second.zip, as: .small, sha256: second.sha256)
+        let folder = store.encoderURL(for: .small)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("old.bin").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("new.bin").path))
+    }
+
+    func testEncoderFoldersAndChecksumsAreDistinctAndNamedLikeWhisperCppExpects() {
+        XCTAssertEqual(WhisperModel.large.encoderFolderName, "ggml-large-v3-turbo-encoder.mlmodelc")
+        XCTAssertEqual(WhisperModel.small.encoderFolderName, "ggml-small-encoder.mlmodelc")
+        XCTAssertEqual(Set(WhisperModel.allCases.map(\.encoderSHA256)).count, WhisperModel.allCases.count)
+    }
+
     func testEveryModelHasDistinctFileAndChecksum() {
         XCTAssertEqual(Set(WhisperModel.allCases.map(\.fileName)).count, WhisperModel.allCases.count)
         XCTAssertEqual(Set(WhisperModel.allCases.map(\.sha256)).count, WhisperModel.allCases.count)

@@ -17,6 +17,9 @@ MAKE_DMG=0
 NOTARIZE=0
 RUN_TESTS=0
 SKIP_WHISPER=0
+# whisper.cpp is built from source, not taken from Homebrew: Homebrew's build has no Core ML, which runs the encoder
+# on the Neural Engine. The tag is what Homebrew shipped when this was written; change it here to update.
+WHISPER_TAG="v1.9.5"
 
 usage() {
   cat <<'EOF'
@@ -32,7 +35,7 @@ Options:
   --notarize              Submit the app/DMG with xcrun notarytool and staple it.
   --notary-profile NAME   notarytool keychain profile (or set NOTARY_PROFILE).
   --test                  Run swift test before building.
-  --skip-whisper          Do not bundle whisper.cpp (faster local iteration).
+  --skip-whisper          Do not build and bundle whisper.cpp (faster local iteration).
   --help                  Show this help.
 
 Environment:
@@ -71,10 +74,8 @@ command -v install_name_tool >/dev/null || { echo "Xcode Command Line Tools are 
 command -v codesign >/dev/null || { echo "codesign is required." >&2; exit 1; }
 pkg-config --exists opus || { echo "libopus is required: brew install opus" >&2; exit 1; }
 if (( ! SKIP_WHISPER )); then
-  command -v brew >/dev/null || { echo "Homebrew is required to bundle whisper.cpp (or pass --skip-whisper)." >&2; exit 1; }
-  brew --prefix whisper.cpp >/dev/null 2>&1 || { echo "whisper.cpp is required: brew install whisper.cpp (or pass --skip-whisper)." >&2; exit 1; }
-  brew --prefix ggml >/dev/null 2>&1 || { echo "ggml is required: brew install ggml (or pass --skip-whisper)." >&2; exit 1; }
-  brew --prefix libomp >/dev/null 2>&1 || { echo "libomp is required: brew install libomp (or pass --skip-whisper)." >&2; exit 1; }
+  command -v cmake >/dev/null || { echo "cmake is required to build whisper.cpp: brew install cmake (or pass --skip-whisper)." >&2; exit 1; }
+  command -v git >/dev/null || { echo "git is required to fetch whisper.cpp (or pass --skip-whisper)." >&2; exit 1; }
 fi
 
 if (( NOTARIZE )); then
@@ -139,56 +140,59 @@ SIGN_TARGETS+=("$SPARKLE/Versions/B/XPCServices/Installer.xpc" "$SPARKLE/Version
   "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE")
 
 if (( ! SKIP_WHISPER )); then
-  WHISPER_PREFIX="$(brew --prefix whisper.cpp)"
-  GGML_PREFIX="$(brew --prefix ggml)"
-  LIBOMP_PREFIX="$(brew --prefix libomp)"
   RESOURCES="$CONTENTS/Resources"
 
-  # Homebrew bumps these sonames (ggml 0.28 shipped libggml.0.dylib, 1.x ships
-  # libggml.1.dylib), so find them by pattern instead of hardcoding a version.
-  soname() { local match; match=("$1"/$2.[0-9].dylib); [[ -e "${match[0]}" ]] || { echo "error: no $2 dylib in $1" >&2; exit 1; }; echo "${match[0]}"; }
-  bundle_dylib() { cp "$(readlink -f "$1")" "$FRAMEWORKS/$(basename "$1")"; }
+  # whisper.cpp with Core ML. The fallback option lets it run on the GPU when a model has no Core ML encoder next to
+  # it (without it, whisper-cli refuses to start). The checkout and build are kept in .build and reused.
+  WHISPER_SRC="$ROOT/.build/whisper.cpp-$WHISPER_TAG"
+  WHISPER_BUILD="$WHISPER_SRC/build-coreml"
+  if [[ ! -d "$WHISPER_SRC/.git" ]]; then
+    rm -rf "$WHISPER_SRC"
+    git clone --quiet --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp "$WHISPER_SRC"
+  fi
+  if [[ ! -x "$WHISPER_BUILD/bin/whisper-cli" ]]; then
+    cmake -S "$WHISPER_SRC" -B "$WHISPER_BUILD" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+      -DWHISPER_COREML=1 -DWHISPER_COREML_ALLOW_FALLBACK=1 \
+      -DWHISPER_SDL2=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >/dev/null
+    cmake --build "$WHISPER_BUILD" --config Release --target whisper-cli -j "$(sysctl -n hw.ncpu)"
+  fi
 
-  cp "$WHISPER_PREFIX/bin/whisper-cli" "$RESOURCES/whisper-cli"
-  bundle_dylib "$(soname "$WHISPER_PREFIX/lib" libwhisper)"
-  bundle_dylib "$(soname "$GGML_PREFIX/lib" libggml)"
-  bundle_dylib "$(soname "$GGML_PREFIX/lib" libggml-base)"
-  bundle_dylib "$LIBOMP_PREFIX/lib/libomp.dylib"
-
-  # ggml loads its compute backends (CPU variants, Metal, BLAS) as plugins from
-  # the executable's directory; without them whisper-cli finds no backend
-  # unless Homebrew's ggml happens to be installed at its original path.
-  cp "$GGML_PREFIX"/libexec/*.so "$RESOURCES/"
-
-  # Point every bundled Mach-O at its siblings instead of Homebrew. $2 is the
-  # path prefix that reaches Frameworks/ from the file being rewritten.
-  rewire() {
-    local file="$1" prefix="$2" dep base
-    while IFS= read -r dep; do
-      base="$(basename "$dep")"
-      if [[ -e "$FRAMEWORKS/$base" && "$dep" != "$prefix"* ]]; then
-        install_name_tool -change "$dep" "$prefix/$base" "$file"
-      fi
-    done < <(otool -L "$file" | awk 'NR > 1 {print $1}')
-  }
-
+  # whisper-cli and the libraries it loads (found by @rpath), copied as real files under the names it asks for.
+  cp "$WHISPER_BUILD/bin/whisper-cli" "$RESOURCES/whisper-cli"
   WHISPER_DYLIBS=()
-  for lib in "$FRAMEWORKS"/libwhisper.*.dylib "$FRAMEWORKS"/libggml*.dylib "$FRAMEWORKS"/libomp.dylib; do
-    install_name_tool -id "@loader_path/$(basename "$lib")" "$lib"
-    WHISPER_DYLIBS+=("$lib")
+  for lib in "$WHISPER_BUILD"/bin/lib*.[0-9].dylib "$WHISPER_BUILD"/bin/libwhisper.coreml.dylib; do
+    # The versioned files (libggml.0.26.0.dylib) are what the sonames (libggml.0.dylib) point to: only the sonames are copied.
+    [[ -L "$lib" || "$lib" == *coreml.dylib ]] || continue
+    cp -L "$lib" "$FRAMEWORKS/$(basename "$lib")"
+    WHISPER_DYLIBS+=("$FRAMEWORKS/$(basename "$lib")")
   done
-  for lib in "${WHISPER_DYLIBS[@]}"; do rewire "$lib" "@loader_path"; done
-  rewire "$RESOURCES/whisper-cli" "@executable_path/../Frameworks"
-  for backend in "$RESOURCES"/*.so; do rewire "$backend" "@loader_path/../Frameworks"; done
+  (( ${#WHISPER_DYLIBS[@]} )) || { echo "error: no whisper.cpp libraries found in $WHISPER_BUILD/bin" >&2; exit 1; }
 
-  # Fail the build rather than ship a bundle that only works where Homebrew is installed.
-  for file in "$RESOURCES/whisper-cli" "$RESOURCES"/*.so "${WHISPER_DYLIBS[@]}"; do
-    if otool -L "$file" | awk 'NR > 1 {print $1}' | grep -E '^(/opt/homebrew|/usr/local|@@HOMEBREW|@rpath)'; then
-      echo "error: $file still references a non-bundled library (listed above)." >&2; exit 1
+  # Their rpaths point into the build folder. Look next to the file (the libraries) or in Frameworks (the CLI) instead.
+  fix_rpaths() {
+    local file="$1" rpath="$2" old
+    while IFS= read -r old; do install_name_tool -delete_rpath "$old" "$file"; done \
+      < <(otool -l "$file" | awk '$1 == "cmd" { rpath = ($2 == "LC_RPATH") } rpath && $1 == "path" { print $2 }')
+    install_name_tool -add_rpath "$rpath" "$file"
+  }
+  fix_rpaths "$RESOURCES/whisper-cli" "@executable_path/../Frameworks"
+  for lib in "${WHISPER_DYLIBS[@]}"; do fix_rpaths "$lib" "@loader_path"; done
+
+  # Fail the build rather than ship a bundle that only works on the machine it was built on: nothing may refer to
+  # Homebrew or the build folder, and every @rpath library must be in Frameworks.
+  for file in "$RESOURCES/whisper-cli" "${WHISPER_DYLIBS[@]}"; do
+    if otool -l "$file" | awk '$1 == "cmd" { rpath = ($2 == "LC_RPATH") } rpath && $1 == "path" { print $2 }' | grep -vE '^(@executable_path/\.\./Frameworks|@loader_path)$'; then
+      echo "error: $file has an rpath outside the bundle (listed above)." >&2; exit 1
     fi
+    while IFS= read -r dep; do
+      case "$dep" in
+        /opt/homebrew/*|/usr/local/*|"$ROOT"/*|@@HOMEBREW*) echo "error: $file still references $dep." >&2; exit 1 ;;
+        @rpath/*) [[ -e "$FRAMEWORKS/$(basename "$dep")" ]] || { echo "error: $file needs $dep, which is not bundled." >&2; exit 1; } ;;
+      esac
+    done < <(otool -L "$file" | awk 'NR > 1 {print $1}')
   done
 
-  SIGN_TARGETS+=("${WHISPER_DYLIBS[@]}" "$RESOURCES"/*.so "$RESOURCES/whisper-cli")
+  SIGN_TARGETS+=("${WHISPER_DYLIBS[@]}" "$RESOURCES/whisper-cli")
 fi
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then

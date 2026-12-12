@@ -39,9 +39,31 @@ public enum WhisperModel: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public extension WhisperModel {
+    /// whisper.cpp built with Core ML looks for this folder next to the model and, when it finds it, runs the encoder on
+    /// the Neural Engine (about twice as fast overall). Without it, the GPU is used as before.
+    var encoderFolderName: String { fileName.replacingOccurrences(of: ".bin", with: "-encoder.mlmodelc") }
+    var encoderURL: URL { URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(encoderFolderName).zip")! }
+    var encoderSizeLabel: String {
+        switch self {
+        case .small: "~163 MB"
+        case .large: "~1.2 GB"
+        }
+    }
+
+    /// SHA256 of the encoder zip published at `encoderURL`, pinned like the model's.
+    var encoderSHA256: String {
+        switch self {
+        case .small: "de43fb9fed471e95c19e60ae67575c2bf09e8fb607016da171b06ddad313988b"
+        case .large: "84bedfe895bd7b5de6e8e89a0803dfc5addf8c0c5bc4c937451716bf7cf7988a"
+        }
+    }
+}
+
 public enum WhisperModelError: Error, Equatable, Sendable {
     case badResponse
     case checksumMismatch
+    case badEncoderArchive
 }
 
 /// Where downloaded models live and how they get there.
@@ -76,6 +98,48 @@ public struct WhisperModelStore: Sendable {
         let destination = url(for: model)
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: file, to: destination)
+    }
+
+    public func encoderURL(for model: WhisperModel) -> URL {
+        directory.appendingPathComponent(model.encoderFolderName, isDirectory: true)
+    }
+
+    public func isEncoderInstalled(_ model: WhisperModel) -> Bool {
+        FileManager.default.fileExists(atPath: encoderURL(for: model).appendingPathComponent("coremldata.bin").path)
+    }
+
+    /// Downloads the Core ML encoder of `model`, reporting 0...1 progress, then verifies and installs it.
+    public func downloadEncoder(_ model: WhisperModel, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let file = try await Self.fetch(model.encoderURL, progress: progress)
+        try installEncoder(downloadedFile: file, as: model)
+    }
+
+    /// Verifies an encoder zip, unpacks it and puts the folder next to the model, replacing an older one. The zip is
+    /// deleted either way, and the folder only appears once it is whole.
+    public func installEncoder(downloadedFile file: URL, as model: WhisperModel, sha256: String? = nil) throws {
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard try Self.sha256(ofFileAt: file) == (sha256 ?? model.encoderSHA256) else { throw WhisperModelError.checksumMismatch }
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let staging = directory.appendingPathComponent(".encoder-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-q", "-o", file.path, "-x", "__MACOSX/*", "-d", staging.path]
+        unzip.standardOutput = FileHandle.nullDevice
+        unzip.standardError = FileHandle.nullDevice
+        try unzip.run()
+        unzip.waitUntilExit()
+
+        let unpacked = staging.appendingPathComponent(model.encoderFolderName, isDirectory: true)
+        guard unzip.terminationStatus == 0, fm.fileExists(atPath: unpacked.appendingPathComponent("coremldata.bin").path) else {
+            throw WhisperModelError.badEncoderArchive
+        }
+        let destination = encoderURL(for: model)
+        try? fm.removeItem(at: destination)
+        try fm.moveItem(at: unpacked, to: destination)
     }
 
     /// Downloads `model`, reporting 0...1 progress, then verifies and installs it.
