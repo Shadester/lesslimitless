@@ -93,7 +93,6 @@ git clone https://github.com/Shadester/lesslimitless.git
 cd lesslimitless
 swift package resolve
 swift test
-swift test
 ./scripts/build-macos.sh --debug
 open "dist/Less Limitless.app"
 ```
