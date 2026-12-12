@@ -11,6 +11,8 @@
 
 <img src="docs/screenshot.png" alt="The Library: recordings in Swedish and English, each with its summary" width="820">
 
+<img src="docs/screenshot-recording.png" alt="A recording: summary, decisions, action items with owners and open questions" width="820">
+
 </div>
 
 Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp and FluidAudio. It needs no Limitless account or API.
