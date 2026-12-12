@@ -4,7 +4,7 @@
 
 **A private, local-first Mac app for the Limitless Pendant. No account, no cloud.**
 
-![Swift](https://img.shields.io/badge/Swift-5.9-orange)
+![Xcode](https://img.shields.io/badge/Xcode-26.4%2B-orange)
 ![Platform](https://img.shields.io/badge/platform-macOS%2026%2B-blue)
 ![Transcription](https://img.shields.io/badge/transcription-whisper.cpp-green)
 ![Status](https://img.shields.io/badge/status-active%20development-yellow)
@@ -15,7 +15,7 @@
 
 </div>
 
-Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp and FluidAudio. It needs no Limitless account or API.
+Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp, FluidAudio and Sparkle. It needs no Limitless account or API.
 
 ## Features
 
@@ -34,12 +34,12 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 - 🙈 **Hide and delete lines**: hide a line, or delete it for real. In **Select** mode, click or shift-click lines and use the right-click menu.
 - 📝 **Summaries**: title, decisions, action items (owner and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Right-click a task to add it to Reminders.
 - 📤 **Export**: copy the summary, tasks, transcript or any other part on its own, or save it as Markdown or plain text. Long recordings are summarized in parts and merged.
-- ✍️ **Write Cleanly**: rewrites a transcript as readable, correct text in the recording's language. The result is an editable card with a Copy button. The transcript stays as it is.
-- 🗂️ **Library and search**: notes, tags, tabs per recording (Transcript, Summary, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.
+- ✍️ **Write Cleanly and Translate**: Write Cleanly rewrites a transcript as readable, correct text in the recording's language, as an editable card with a Copy button. **Translate to English** adds an English version next to the original. The transcript stays as it is. They can use a different provider than the summary (Settings), because small models rewrite badly. Use Claude or a larger model for them.
+- 🗂️ **Library and search**: notes, tags, tabs per recording (Overview, Transcript, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.
 - 🗓️ **Day recap**: **Recap** in the Day view sums up that day from its conversation summaries.
-- 🎧 **Mac capture**: ScreenCaptureKit system or per-app audio plus optional microphone, as recoverable CAF segments, mixed into one file for playback and transcription.
+- 🎧 **Mac capture**: ScreenCaptureKit system or per-app audio plus optional microphone, as recoverable CAF segments, mixed into one file for playback and transcription. The **Record** page (⌘4) is on by default and can be hidden in Settings.
 - 🤖 **LLM-friendly CLI**: `lesslimitless` searches and edits the library as JSON, and ships with a Claude Code skill.
-- 🔌 **Optional LLM providers**: **Apple Intelligence** (the model built into macOS: on this Mac, nothing to download, small, the default when available), `claude` CLI, `codex` CLI, or an OpenAI-compatible HTTP endpoint (text only). For another model on this Mac, install [Ollama](https://ollama.com) (`brew install ollama`, `ollama pull gemma3:4b`, about 3.4 GB), pick the endpoint provider and set the model to `gemma3:4b`. Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384` so long parts are not cut off. Thinking is switched off for models on this Mac, so Qwen3.5 works too.
+- 🔌 **Summary providers**: **Apple Intelligence** (the model built into macOS: on this Mac, nothing to download, small; the default when the Mac supports it), the `claude` CLI, the `codex` CLI, or any OpenAI-compatible HTTP endpoint (text only). For a bigger model on this Mac, install [Ollama](https://ollama.com) (`brew install ollama`, `ollama pull gemma3:4b`, about 3.4 GB), pick the endpoint provider and set the model to `gemma3:4b`. Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384` so long parts are not cut off. Thinking is switched off for models on this Mac, so Qwen3.5 works too. Apple Intelligence is good enough for summaries. In tests it did Write Cleanly badly (it left the filler in), and Translate rewrites every line the same way, so pick another provider for both.
 
 ## How it works
 
@@ -68,17 +68,18 @@ Only the raw pages are the source of truth. Exports, transcripts and summaries c
 - One destructive pendant command is used: freeing pages already stored locally, and only if you turn on "free pendant storage after a sync". Reset, Wi-Fi, backend and key commands are not exposed.
 - By default, transcription and speaker detection run on the Mac. Speaker models download once from Hugging Face on first use. No audio or text is sent.
 - If you turn on **Online** transcription, the audio of recordings you transcribe (and, after a sync, new recordings) is uploaded to `api.elevenlabs.io`. The sidebar then says "Audio sent to api.elevenlabs.io". Switch back to **On this Mac** at any time.
-- Summaries and Write Cleanly send transcript text to your chosen provider, and ask first. Local LLMs can run over loopback. Remote providers need HTTPS. Redirects and Limitless hosts are blocked.
+- Apple Intelligence and local models (Ollama over loopback) keep the transcript text on your Mac. With the `claude` or `codex` CLI or a remote endpoint, summaries (when automatic summaries are on, as they are by default) and, after asking, Write Cleanly and Translate send transcript text to that provider. The sidebar says where. Remote endpoints need HTTPS. Redirects and Limitless hosts are blocked.
+- Voice prints are numbers made from a voice, kept in your library on this Mac. They are used only to guess names for speakers you named before. Deleting a recording removes its prints.
 - Provider credentials live only in the macOS Keychain.
 
 ## Requirements
 
 - macOS 26+
-- Xcode 15+ / Swift 5.9+
-- [libopus](https://opus-codec.org/) and a whisper.cpp executable (bundled in release builds):
+- Xcode 26.4+ (Swift 5.9+ tools, macOS 26 SDK)
+- [libopus](https://opus-codec.org/), pkg-config, and whisper.cpp with its ggml and libomp (the app bundle copies them from Homebrew, and release builds include them):
 
   ```sh
-  brew install opus
+  brew install opus pkg-config whisper.cpp ggml libomp
   ```
 
 The portable core (everything except `LessLimitlessApp`) also builds and tests on Linux:
@@ -94,7 +95,7 @@ git clone https://github.com/Shadester/lesslimitless.git
 cd lesslimitless
 swift package resolve
 swift test
-swift test -c release          # what CI runs
+swift test
 ./scripts/build-macos.sh --debug
 open "dist/Less Limitless.app"
 ```
@@ -115,8 +116,8 @@ To notarize, create an `xcrun notarytool` Keychain profile first, then add `--no
 2. Press **Sync** next to the pendant. Pages are stored and grouped into recordings.
 3. Open **Day** (⌘5) or the Library. Cut the day into conversations, and hide or delete lines you do not want.
 4. Transcription starts by itself once a model is downloaded. Speakers and times are added.
-5. Rename the speakers in the Transcript tab, then press **Summarize**. With one speaker, or with **Wait until speakers have names** turned off in Settings, summaries follow transcription by themselves. **Write Cleanly** is on request.
-6. In **Settings**, choose a summary provider, turn automatic summaries on or off, and choose whether to free pendant storage after a sync.
+5. Name the speakers on the **Speakers** page (⌘3) or in the Transcript tab. Voices you named before are named for you, and you confirm them. The automatic summary waits until every speaker has a name, and you can also press **Summarize** yourself. Turn **Wait until speakers have names** off in Settings to summarize at once. **Write Cleanly** and **Translate** are on request.
+6. In **Settings**, choose a summary provider (and another one for Write Cleanly and Translate if you like), turn automatic summaries on or off, show or hide the Record page, and choose whether to free pendant storage after a sync.
 
 ## GitHub Actions releases
 
@@ -136,7 +137,7 @@ No Apple ID password or provisioning profile is needed.
 
 ## Updates
 
-The app updates itself with [Sparkle](https://sparkle-project.org). It reads `appcast.xml` from the latest GitHub Release. Use **Check for Updates…** in the app menu to check now. Version 0.1.0 cannot update itself, so install the next version by hand.
+The app updates itself with [Sparkle](https://sparkle-project.org). It reads `appcast.xml` from the latest GitHub Release. The app asks once whether to check automatically, then checks about once a day. Use **Check for Updates…** in the app menu to check now. Version 0.1.0 cannot update itself, so install the next version by hand.
 
 To make the signing key, one time:
 
@@ -161,7 +162,7 @@ Let Claude Code use it:
 ln -s "$PWD/skills/lesslimitless" ~/.claude/skills/lesslimitless
 ```
 
-Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`. JSON output includes `time`, `decisions`, `openQuestions` and `speakerNames`. Run `lesslimitless help` for details. The app and the CLI can run together; the app refreshes when the CLI changes something.
+Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`. JSON output includes `time`, `decisions`, `openQuestions` and `speakerNames`. `--library DIR` uses another library folder. Run `lesslimitless help` for details. The app and the CLI can run together; the app refreshes when the CLI changes something.
 
 ## Pendant hardware
 
@@ -169,9 +170,9 @@ Light colors, reset and pairing: [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWAR
 
 ## Layout
 
-- `Sources/Domain`: recording, transcript, library, `ClockAnchor` and day timeline models.
+- `Sources/Domain`: recording, transcript, library, `ClockAnchor`, day timeline and voice print models.
 - `Sources/PendantKit`: BLE protocol, page vault (`PendantPageLedger`, `PendantPageIndex`), session assembler, Opus decode, streaming WAV exporter, whisper process engine, transcript cleaner, summarizer, provider clients.
-- `Sources/LessLimitlessApp`: SwiftUI shell, Library, Day timeline, Mac capture, speaker diarization. The only target that links FluidAudio, so Linux stays clean.
+- `Sources/LessLimitlessApp`: SwiftUI shell, Library, Day timeline, Speakers page, Mac capture, speaker diarization, the Apple Intelligence provider. The only target that links FluidAudio, so Linux stays clean.
 - `Sources/LessLimitlessCLI`: the `lesslimitless` tool.
 - `skills/lesslimitless`: Claude Code skill for the CLI.
 - `scripts/build-macos.sh`: bundle, sign, notarize and DMG.
@@ -184,6 +185,8 @@ Light colors, reset and pairing: [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWAR
 - Raw Opus without packet boundaries is deliberately not decoded. Guessing can corrupt audio.
 - Very quiet background music can still produce junk lines. Hide or delete them.
 - Merging across recordings from the Day view is not built yet.
+- Apple Intelligence is a small model: its summaries are rougher than Claude's, and Write Cleanly (and so probably Translate) does not work well with it.
+- Voice prints are a guess: names they fill in are marked, and you confirm them. They need a speaker named once first.
 
 ## Contributing
 
@@ -191,4 +194,4 @@ Keep features local-first and non-destructive. Do not add Limitless endpoint cal
 
 ## License
 
-No release license yet. Review the protocol provenance in [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) before redistribution or commercial use.
+[MIT](LICENSE). Bundled libraries (libopus, whisper.cpp, FluidAudio, Sparkle) keep their own licenses. The pendant protocol notes in [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) say where they came from; review them before commercial use.
