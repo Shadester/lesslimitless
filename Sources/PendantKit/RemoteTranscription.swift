@@ -113,7 +113,7 @@ enum WAVSlicer {
 /// ElevenLabs Scribe: one request per file, words with times and, with `diarize`, a speaker for each word.
 public struct ElevenLabsTranscriber: RemoteTranscriber {
     public static let defaultEndpoint = URL(string: "https://api.elevenlabs.io/v1/speech-to-text")!
-    public static let defaultModel = "scribe_v2"
+    public static let defaultModel = "scribe_v3"
 
     private let apiKey: String
     private let model: String

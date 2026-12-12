@@ -14,7 +14,7 @@ final class LocalTranscriptionEngineTests: XCTestCase {
         let runner = MockRunner(output: emptyOutput)
         _ = try LocalTranscriptionEngine(runner: runner).transcribe(job)
         XCTAssertEqual(runner.executableURL, executable)
-        XCTAssertEqual(runner.arguments, ["-m", "/tmp/model.bin", "-f", audio.path, "-oj", "-mc", "0", "-l", "en"])
+        XCTAssertEqual(runner.arguments, ["-m", "/tmp/model.bin", "-f", audio.path, "-oj", "-l", "en"])
     }
 
     func testWhisperCPPAddsVADArgumentsWhenAModelIsSupplied() throws {
@@ -31,7 +31,7 @@ final class LocalTranscriptionEngineTests: XCTestCase {
         )
         let runner = MockRunner(output: emptyOutput)
         _ = try LocalTranscriptionEngine(runner: runner).transcribe(job)
-        XCTAssertEqual(runner.arguments, ["-m", "/tmp/model.bin", "-f", audio.path, "-oj", "-mc", "0", "--vad", "-vm", "/tmp/vad.bin"])
+        XCTAssertEqual(runner.arguments, ["-m", "/tmp/model.bin", "-f", audio.path, "-oj", "--vad", "-vm", "/tmp/vad.bin"])
     }
 
     func testParsesWhisperTimestampedJSONAndProvenance() throws {

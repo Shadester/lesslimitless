@@ -63,18 +63,19 @@ public struct LocalTranscriptionJob: Sendable, Equatable {
         timeout: TimeInterval = 1800,
         maximumOutputBytes: Int = 1_048_576
     ) -> LocalTranscriptionJob {
-        // -mc 0: don't carry previous segment's decoded text as context for the
-        // next segment. Without this, one hallucinated token (e.g. a music note)
-        // self-reinforces: it primes the next segment's decode, which repeats it,
-        // which primes the next... producing long runs of one repeated token
-        // instead of transcribing real speech that follows.
-        var arguments = ["-m", modelURL.path, "-f", audioURL.path, "-oj", "-mc", "0"]
+        // No -mc 0: whisper carries the previous text as context, which is what makes it write short answers and
+        // small words it would otherwise drop. Checked against ElevenLabs transcripts, it lowered the word error
+        // rate on three of four recordings (48 min Swedish 25.5% to 22.8%, 10 min English 13.1% to 9.9%, 27 min
+        // English 15.6% to 8.0%) and raised it on one noisy family conversation (37.3% to 40.3%). The price is
+        // time (about 25-45% more) and the old loop: one wrong token primes the next segment, which repeats it.
+        // `collapsingHallucinatedRepeats` removes those runs from the result.
+        var arguments = ["-m", modelURL.path, "-f", audioURL.path, "-oj"]
         if let vadModelURL {
             // Skip decoding windows VAD says aren't speech at all, rather than
             // force a decode of ambient/near-silent audio. Without this, whisper's
             // decoder can lock onto a plausible-sounding phrase on a quiet stretch
             // and repeat it for the rest of that window — a different failure mode
-            // than the context-carryover loop -mc 0 fixes above, since it happens
+            // than the context-carryover loop `collapsingHallucinatedRepeats` cleans up, since it happens
             // within a single segment's decode rather than across segments.
             arguments += ["--vad", "-vm", vadModelURL.path]
         }

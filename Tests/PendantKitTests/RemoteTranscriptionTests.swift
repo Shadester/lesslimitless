@@ -49,7 +49,7 @@ final class RemoteTranscriptionTests: XCTestCase {
         XCTAssertEqual(seen.request.value(forHTTPHeaderField: "xi-api-key"), "sk-secret")
         XCTAssertTrue(seen.request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
         let text = String(decoding: seen.body, as: UTF8.self)
-        for field in ["model_id\"\r\n\r\nscribe_v2", "diarize\"\r\n\r\ntrue", "timestamps_granularity\"\r\n\r\nword", "language_code\"\r\n\r\nsv"] {
+        for field in ["model_id\"\r\n\r\nscribe_v3", "diarize\"\r\n\r\ntrue", "timestamps_granularity\"\r\n\r\nword", "language_code\"\r\n\r\nsv"] {
             XCTAssertTrue(text.contains(field), field)
         }
         XCTAssertFalse(text.contains("sk-secret"))
