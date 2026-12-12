@@ -98,15 +98,7 @@ swift test
 open "dist/Less Limitless.app"
 ```
 
-Signed release DMG:
-
-```sh
-./scripts/build-macos.sh \
-  --identity "Developer ID Application: Your Name (TEAMID)" \
-  --version 0.2.2 --build 1 --dmg --test
-```
-
-To notarize, create an `xcrun notarytool` Keychain profile first, then add `--notary-profile lesslimitless-notary --notarize`. The script embeds `libopus`, rewrites its load path, signs nested code first, verifies the signature and staples the result. It never stores Apple credentials.
+Signing, notarizing, releases and the project layout are in [CLAUDE.md](CLAUDE.md).
 
 ## First run
 
@@ -117,34 +109,9 @@ To notarize, create an `xcrun notarytool` Keychain profile first, then add `--no
 5. Name the speakers on the **Speakers** page (⌘3) or in the Transcript tab. Voices you named before are named for you, and you confirm them. The automatic summary waits until every speaker has a name, and you can also press **Summarize** yourself. Turn **Wait until speakers have names** off in Settings to summarize at once. **Write Cleanly** and **Translate** are on request.
 6. In **Settings**, choose a summary provider (and another one for Write Cleanly and Translate if you like), turn automatic summaries on or off, show or hide the Record page, and choose whether to free pendant storage after a sync.
 
-## GitHub Actions releases
-
-`CI` runs on pushes and pull requests to `main`. Run **Release macOS app** manually and pick the release tag as the ref. It builds that tag, signs, notarizes, staples, and attaches a DMG to a GitHub Release. Set these repository secrets first:
-
-| Secret | Purpose |
-| --- | --- |
-| `BUILD_CERTIFICATE_BASE64` | Base64 Developer ID Application `.p12` |
-| `P12_PASSWORD` | Password for the `.p12` |
-| `KEYCHAIN_PASSWORD` | Temporary CI keychain password |
-| `APPLE_API_KEY_BASE64` | Base64 App Store Connect API `.p8` key |
-| `APPLE_API_KEY_ID` | API key ID |
-| `APPLE_API_ISSUER_ID` | Issuer ID |
-| `SPARKLE_ED_PRIVATE_KEY` | Private key that signs updates (see below) |
-
-No Apple ID password or provisioning profile is needed.
-
 ## Updates
 
 The app updates itself with [Sparkle](https://sparkle-project.org). It reads `appcast.xml` from the latest GitHub Release. The app asks once whether to check automatically, then checks about once a day. Use **Check for Updates…** in the app menu to check now. Version 0.1.0 cannot update itself, so install the next version by hand.
-
-To make the signing key, one time:
-
-```sh
-swift package resolve
-.build/artifacts/sparkle/Sparkle/bin/generate_keys             # prints the public key for Resources/Info.plist
-.build/artifacts/sparkle/Sparkle/bin/generate_keys -x sparkle.key
-gh secret set SPARKLE_ED_PRIVATE_KEY < sparkle.key && rm sparkle.key
-```
 
 ## Use the library from an LLM
 
@@ -166,17 +133,6 @@ Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`
 
 Light colors, reset and pairing: [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWARE.md).
 
-## Layout
-
-- `Sources/Domain`: recording, transcript, library, `ClockAnchor`, day timeline and voice print models.
-- `Sources/PendantKit`: BLE protocol, page vault (`PendantPageLedger`, `PendantPageIndex`), session assembler, Opus decode, streaming WAV exporter, whisper process engine, transcript cleaner, summarizer, provider clients.
-- `Sources/LessLimitlessApp`: SwiftUI shell, Library, Day timeline, Speakers page, Mac capture, speaker diarization, the Apple Intelligence provider. The only target that links FluidAudio, so Linux stays clean.
-- `Sources/LessLimitlessCLI`: the `lesslimitless` tool.
-- `skills/lesslimitless`: Claude Code skill for the CLI.
-- `scripts/build-macos.sh`: bundle, sign, notarize and DMG.
-- `docs`: [product spec](docs/PRODUCT_SPEC.md) and hardware notes.
-- `Tests`: protocol, vault, decode, export, search, transcription and provider tests.
-
 ## Limitations
 
 - Mac capture mixes microphone and system audio without echo cancellation; use headphones to avoid doubled speech.
@@ -188,7 +144,7 @@ Light colors, reset and pairing: [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWAR
 
 ## Contributing
 
-Keep features local-first and non-destructive. Do not add Limitless endpoint calls. Add tests for protocol, storage or processing changes and run `swift test`.
+Keep features local-first and non-destructive. Do not add Limitless endpoint calls. Add tests for protocol, storage or processing changes and run `swift test`. Notes for developers are in [CLAUDE.md](CLAUDE.md).
 
 ## License
 
