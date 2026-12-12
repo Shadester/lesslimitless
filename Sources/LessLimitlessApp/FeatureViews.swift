@@ -77,10 +77,13 @@ struct LibraryView: View {
             }
             .onChange(of: hideEmpty) { _, _ in selectedIDs.removeAll() }
             .task {
+                library.encounterGapMilliseconds = settings.encounterGapMilliseconds
                 await library.reload()
                 await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
+                await library.prunePendantAudio()
                 await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
             }
+            .onChange(of: settings.encounterGapMilliseconds) { _, gap in library.encounterGapMilliseconds = gap }
             .onChange(of: settings.whisperModelPath) { _, _ in retryAfterSetupChange() }
             .onChange(of: settings.whisperExecutablePath) { _, _ in retryAfterSetupChange() }
             .safeAreaInset(edge: .top) {
@@ -307,66 +310,6 @@ private struct LibraryRecordingRow: View {
     }
 }
 
-private struct RecordingRow: View {
-    let recording: Recording
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: sourceSymbol)
-                .font(.title2)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 34, height: 34)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(recording.title).font(.headline)
-                    StatusBadge(status: recording.status)
-                }
-                Text(recording.source.displayName)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    Text(recording.startedAt, style: .relative)
-                    Text("·")
-                    Text(recording.duration.formattedDuration)
-                    ForEach(recording.tags, id: \.self) { tag in
-                        Text(tag).padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.quaternary, in: Capsule())
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 7)
-    }
-
-    private var sourceSymbol: String {
-        switch recording.source {
-        case .pendant: "wave.3.right"
-        case .macApplication, .systemAudio: "macwindow"
-        case .imported: "arrow.down.doc"
-        }
-    }
-}
-
-private struct StatusBadge: View {
-    let status: RecordingStatus
-
-    var body: some View {
-        if status != .ready {
-            Text(status.rawValue.capitalized)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(status == .failed ? Color.red : Color.orange)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
-        }
-    }
-}
-
 struct RecordView: View {
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var settings: AppSettingsController
@@ -554,15 +497,6 @@ struct PendantView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(sync.isSyncing)
                         Button("Disconnect") { client.disconnect() }
-                        Menu("Advanced") {
-                            Button("Read Stored Pages Only") { client.requestStoredPages() }
-                            Button("Import to Library Only") {
-                                Task { await sync.importOnly(client: client, library: library, settings: settings) }
-                            }
-                            .disabled(sync.isSyncing)
-                            Button("Refresh Status") { client.requestDeviceStatus() }
-                        }
-                        .fixedSize()
                     } else {
                         Button("Scan Again") { client.scan() }.buttonStyle(.borderedProminent)
                             .disabled(client.state == .connecting || client.state == .discoveringServices)

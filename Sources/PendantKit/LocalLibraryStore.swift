@@ -196,10 +196,13 @@ public actor LocalLibraryStore {
 
     /// Pendant audio lives in `<id>.wav.export/` beside a manifest. Removing only the WAV
     /// leaves a manifest without audio, which makes every later sync fail to re-export
-    /// that encounter, so the whole export folder goes.
+    /// that encounter, so the whole export folder goes. A Mac capture's folder goes for another reason: its
+    /// raw segments would keep the deleted sound on disk.
     private static func removeExportDirectory(of mediaURL: URL) {
         let directory = mediaURL.deletingLastPathComponent()
-        if directory.lastPathComponent.hasSuffix(".wav.export") { try? FileManager.default.removeItem(at: directory) }
+        // A Mac capture keeps its raw segments and manifest beside the audio, in a folder of its own.
+        let isCapture = directory.deletingLastPathComponent().lastPathComponent == "MacCapture"
+        if directory.lastPathComponent.hasSuffix(".wav.export") || isCapture { try? FileManager.default.removeItem(at: directory) }
     }
 
     /// Returns the safe on-disk location for a recording's media, if it has one.

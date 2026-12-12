@@ -37,16 +37,33 @@ public enum AudioLevels {
         return levels
     }
 
-    /// Same, kept in `cacheDirectory` under a name made from `cacheKey`, so a long recording is read once. Put the
-    /// recording's audio path and size in the key: a recording that grew has a different audio file.
-    public static func cachedPerSecond(of wavURL: URL, cacheKey: String, cacheDirectory: URL) -> [UInt8]? {
-        let name = SHA256.hash(data: Data(cacheKey.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() + ".levels"
-        let cacheURL = cacheDirectory.appendingPathComponent(name)
-        if let cached = try? Data(contentsOf: cacheURL) { return [UInt8](cached) }
-        guard let levels = perSecond(of: wavURL) else { return nil }
+    /// A recording's length and levels, as the day timeline needs them.
+    public struct Profile: Equatable, Sendable {
+        public let seconds: TimeInterval
+        public let levels: [UInt8]
+    }
+
+    /// The profile kept in `cacheDirectory` under a name made from `cacheKey`, without reading any audio. Key it by the
+    /// recording's audio path: the audio of one path never changes, and a recording that grew has a new path.
+    public static func cachedProfile(cacheKey: String, cacheDirectory: URL) -> Profile? {
+        guard let data = try? Data(contentsOf: cacheURL(cacheKey, cacheDirectory)), data.count > 8 else { return nil }
+        let bits = data.prefix(8).enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << (8 * UInt64($1.offset)) }
+        return Profile(seconds: Double(bitPattern: bits), levels: [UInt8](data.dropFirst(8)))
+    }
+
+    /// The cached profile, or one read from the WAV (and then kept), so a long recording is read once.
+    public static func profile(of wavURL: URL, cacheKey: String, cacheDirectory: URL) -> Profile? {
+        if let cached = cachedProfile(cacheKey: cacheKey, cacheDirectory: cacheDirectory) { return cached }
+        guard let seconds = WAVInfo.seconds(of: wavURL), let levels = perSecond(of: wavURL) else { return nil }
+        var data = Data((0..<8).map { UInt8(truncatingIfNeeded: seconds.bitPattern >> (8 * UInt64($0))) })
+        data.append(contentsOf: levels)
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        try? Data(levels).write(to: cacheURL, options: .atomic)
-        return levels
+        try? data.write(to: cacheURL(cacheKey, cacheDirectory), options: .atomic)
+        return Profile(seconds: seconds, levels: levels)
+    }
+
+    private static func cacheURL(_ key: String, _ directory: URL) -> URL {
+        directory.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() + ".profile")
     }
 
     static func encode(rms: Double) -> UInt8 {

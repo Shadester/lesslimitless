@@ -59,7 +59,7 @@ final class ConversationCuttingTests: XCTestCase {
         var boundaries = ConversationBoundaries(fileURL: boundariesRoot.appendingPathComponent("b.json"))
         try boundaries.split(at: [identities[2].stableKey])
         let split = try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: boundaries.assembler(encounterGapMilliseconds: 120_000))
-        let report = try split.exportToLibrary(wavRootURL: wavs)
+        let report = split.describeForLibrary()
         XCTAssertEqual(report.exportedSessions.count, 2)
         XCTAssertTrue(report.exportedSessions[0].pageKeys.isDisjoint(with: report.exportedSessions[1].pageKeys))
         XCTAssertEqual(split.pageAudioOffsets(forEncounterKey: identities[2].stableKey).map(\.startSeconds), [0, 0.02])
@@ -77,7 +77,7 @@ final class ConversationCuttingTests: XCTestCase {
         try joined.join(at: [identities[2].stableKey])
         XCTAssertTrue(joined.splitBefore.isEmpty)
         let mergedReport = try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: joined.assembler(encounterGapMilliseconds: 120_000))
-            .exportToLibrary(wavRootURL: wavs)
+            .describeForLibrary()
         XCTAssertEqual(mergedReport.exportedSessions.count, 1)
         XCTAssertEqual([second, original].recordingForPendantEncounter(keys: mergedReport.exportedSessions[0].pageKeys, startedAt: nil)?.title, "orig")
         // A merge looks before it commits: the hypothetical assembler matches what joining then does.
@@ -88,6 +88,27 @@ final class ConversationCuttingTests: XCTestCase {
         // Removing the second half's pages leaves the first half's pages in the vault.
         XCTAssertEqual(try split.removePages(forEncounterKey: identities[2].stableKey), 2)
         XCTAssertEqual(try PendantPageLedger(rootURL: vault).records.map(\.identity).sorted { $0.sequence < $1.sequence }, Array(identities[0..<2]))
+    }
+
+    func testDeletingTheMiddleOfThreeCutPiecesLeavesTheOtherTwoWhole() throws {
+        let vault = try makeRoot(), boundariesRoot = try makeRoot()
+        defer { for url in [vault, boundariesRoot] { try? FileManager.default.removeItem(at: url) } }
+        let ledger = try PendantPageLedger(rootURL: vault)
+        let packets = try encodedPackets(frameSizes: Array(repeating: 320, count: 6))
+        let identities = (0..<6).map { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: $0, pageIndex: $0) }
+        for (index, identity) in identities.enumerated() {
+            _ = try ledger.ingest(opusPage(timestamp: UInt64(1_000 + index * 1_000), opus: packets[index]), for: identity)
+        }
+        // The two cuts of "delete this stretch": before page 2 and before page 4.
+        var boundaries = ConversationBoundaries(fileURL: boundariesRoot.appendingPathComponent("b.json"))
+        try boundaries.split(at: [identities[2].stableKey, identities[4].stableKey])
+        let pipeline = try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: boundaries.assembler(encounterGapMilliseconds: 120_000))
+        let sessions = pipeline.describeForLibrary().exportedSessions
+        XCTAssertEqual(sessions.count, 3)
+
+        XCTAssertEqual(try pipeline.removePages(forEncounterKeys: [sessions[1].encounterKey]), 2)
+        let left = try PendantPageLedger(rootURL: vault).records.map(\.identity).sorted { $0.sequence < $1.sequence }
+        XCTAssertEqual(left, [identities[0], identities[1], identities[4], identities[5]])
     }
 
     func testRemovingEncountersUsesTheTimestampIndexAndHandlesSeveralAtOnce() throws {
@@ -136,12 +157,13 @@ final class ConversationCuttingTests: XCTestCase {
         for n in 0..<4 { _ = try ledger.ingest(opusPage(timestamp: UInt64(1_000 + n * 20), opus: packets[n]), for: id(n)) }
         try ledger.markFailed(id(2), reason: "corrupt")
 
-        let report = try PendantVaultSessionPipeline(ledger: ledger).exportToLibrary(wavRootURL: exports)
+        let report = try PendantVaultSessionPipeline(ledger: ledger).describeForLibrary()
         let session = try XCTUnwrap(report.exportedSessions.first)
         XCTAssertEqual(report.exportedSessions.count, 1)
         XCTAssertEqual(session.lostPages, 1)
         XCTAssertEqual(session.pageOffsets.count, 3, "the three good pages of the burst are kept")
-        XCTAssertEqual(session.export.manifest.wavByteCount, 44 + 3 * 320 * 2)
+        let export = try PendantVaultSessionPipeline(ledger: ledger).exportEncounter(archiveID: session.archiveID, wavRootURL: exports)
+        XCTAssertEqual(export.manifest.wavByteCount, 44 + 3 * 320 * 2)
     }
 
     func testAFailedPageStaysWhileAnotherEncounterStillUsesItsBurst() throws {

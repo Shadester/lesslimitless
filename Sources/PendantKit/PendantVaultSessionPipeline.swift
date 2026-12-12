@@ -54,18 +54,6 @@ public struct PendantPageAudioOffset: Equatable, Sendable {
     }
 }
 
-public struct PendantFailedExport: Equatable, Sendable {
-    public let manifestIndex: Int
-    public let archiveID: String
-    public let reason: String
-
-    public init(manifestIndex: Int, archiveID: String, reason: String) {
-        self.manifestIndex = manifestIndex
-        self.archiveID = archiveID
-        self.reason = reason
-    }
-}
-
 public struct PendantLibraryExportedSession: Equatable, Sendable {
     public let manifestIndex: Int
     public let archiveID: String
@@ -74,7 +62,6 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
     public let encounterKey: String
     /// Keys of every page in the encounter; a recording imported earlier matches if its key is among them.
     public let pageKeys: Set<String>
-    public let export: DecodedSessionExport
     public let earliestTimestampMilliseconds: UInt64?
     public let latestTimestampMilliseconds: UInt64?
     /// Where each page starts in the audio and when it was recorded: what turns an audio offset into a time of day.
@@ -88,7 +75,6 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         archiveID: String,
         encounterKey: String,
         pageKeys: Set<String>,
-        export: DecodedSessionExport,
         earliestTimestampMilliseconds: UInt64?,
         latestTimestampMilliseconds: UInt64?,
         pageOffsets: [PendantPageAudioOffset] = [],
@@ -98,7 +84,6 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         self.archiveID = archiveID
         self.encounterKey = encounterKey
         self.pageKeys = pageKeys
-        self.export = export
         self.earliestTimestampMilliseconds = earliestTimestampMilliseconds
         self.latestTimestampMilliseconds = latestTimestampMilliseconds
         self.pageOffsets = pageOffsets
@@ -106,29 +91,26 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
     }
 }
 
-/// The non-destructive result of loading a raw page vault and decoding its usable sessions to WAV.
+/// The non-destructive result of loading a raw page vault and working out its recordings. Nothing is decoded.
 public struct PendantLibrarySyncReport: Equatable, Sendable {
     public let loadedPageIdentities: [PendantPageIdentity]
     public let failedPages: [PendantVaultSessionPageFailure]
     public let diagnostics: [PendantSessionDiagnostic]
     public let exportedSessions: [PendantLibraryExportedSession]
     public let skippedEmptySessions: [PendantSkippedEmptySession]
-    public let failedExports: [PendantFailedExport]
 
     public init(
         loadedPageIdentities: [PendantPageIdentity],
         failedPages: [PendantVaultSessionPageFailure],
         diagnostics: [PendantSessionDiagnostic],
         exportedSessions: [PendantLibraryExportedSession],
-        skippedEmptySessions: [PendantSkippedEmptySession],
-        failedExports: [PendantFailedExport] = []
+        skippedEmptySessions: [PendantSkippedEmptySession]
     ) {
         self.loadedPageIdentities = loadedPageIdentities
         self.failedPages = failedPages
         self.diagnostics = diagnostics
         self.exportedSessions = exportedSessions
         self.skippedEmptySessions = skippedEmptySessions
-        self.failedExports = failedExports
     }
 }
 
@@ -208,71 +190,65 @@ public struct PendantVaultSessionPipeline {
         )
     }
 
-    /// Decodes archives below the caller-owned root into playable WAV sessions, ready for library import.
+    /// Works out the recordings in the vault, without decoding any audio: which encounters there are, where each page
+    /// sits in them and when it was recorded. An encounter's audio is made when it is first needed (`exportEncounter`),
+    /// so sync stays quick and the library keeps no WAV it can rebuild.
     ///
     /// Encounters are worked out from what is known about each page (`PendantPageIndex`), so pages that were read
-    /// before are not read again. An encounter whose export already exists is reported as it is; the raw pages of the
-    /// others are read, checked and decoded.
-    public func exportToLibrary(wavRootURL: URL, skippingEncounterKeys: Set<String> = []) throws -> PendantLibrarySyncReport {
-        let exporter = try DecodedSessionExporter(rootURL: wavRootURL)
-        var report: PendantLibrarySyncReport?
-        // A page that looked fine from the index but cannot be read now is forgotten, and the encounters worked out again.
-        for _ in 0..<3 {
-            let load = metadataSessions()
-            var exported: [PendantLibraryExportedSession] = []
-            var skipped: [PendantSkippedEmptySession] = []
-            var failed: [PendantFailedExport] = []
-            var unreadable: [PendantVaultSessionPageFailure] = []
-            var lostByBurst: [GroupKey: Int] = [:]
-            for failure in load.failures { lostByBurst[GroupKey(failure.identity), default: 0] += 1 }
+    /// before are not read again. Encounters with no sound are reported as skipped.
+    public func describeForLibrary(skippingEncounterKeys: Set<String> = []) -> PendantLibrarySyncReport {
+        let load = metadataSessions()
+        var exported: [PendantLibraryExportedSession] = []
+        var skipped: [PendantSkippedEmptySession] = []
+        var lostByBurst: [GroupKey: Int] = [:]
+        for failure in load.failures { lostByBurst[GroupKey(failure.identity), default: 0] += 1 }
 
-            for session in load.sessions {
-                // Encounters the user deleted must not be decoded again from pages the pendant re-sent.
-                if !skippingEncounterKeys.isDisjoint(with: Self.pageKeys(for: session)) { continue }
-                let archiveID = try Self.archiveID(for: session, ledger: ledger)
-                let timestamps = session.contributions.compactMap(\.timestamp)
-                let lost = Set(session.contributions.map { GroupKey($0.identity) }).reduce(0) { $0 + (lostByBurst[$1] ?? 0) }
-                func sessionReport(_ export: DecodedSessionExport) -> PendantLibraryExportedSession {
-                    PendantLibraryExportedSession(
-                        manifestIndex: session.index, archiveID: archiveID, encounterKey: Self.encounterKey(for: session),
-                        pageKeys: Self.pageKeys(for: session), export: export,
-                        earliestTimestampMilliseconds: timestamps.min(), latestTimestampMilliseconds: timestamps.max(),
-                        pageOffsets: Self.audioOffsets(of: session), lostPages: lost
-                    )
-                }
-                if let existing = exporter.existingExport(sessionID: archiveID) {
-                    exported.append(sessionReport(existing))
-                    continue
-                }
-                let full: PendantSessionManifest
-                do {
-                    full = try fullSession(from: session)
-                } catch let failure as PendantVaultSessionPageFailureError {
-                    unreadable.append(failure.failure)
-                    continue
-                }
-                do {
-                    exported.append(sessionReport(try exporter.export(full, sessionID: archiveID)))
-                } catch DecodedSessionExporterError.noPackets {
-                    skipped.append(PendantSkippedEmptySession(manifestIndex: session.index, archiveID: archiveID))
-                } catch {
-                    // One encounter failing to decode (corrupt packet, decoder limit) must
-                    // not block every other encounter in the sync.
-                    failed.append(PendantFailedExport(manifestIndex: session.index, archiveID: archiveID, reason: String(describing: error)))
-                }
+        for session in load.sessions {
+            // Encounters the user deleted must not come back from pages the pendant re-sent.
+            if !skippingEncounterKeys.isDisjoint(with: Self.pageKeys(for: session)) { continue }
+            guard let archiveID = try? Self.archiveID(for: session, ledger: ledger) else { continue }
+            if session.contributions.allSatisfy({ $0.sampleCounts.isEmpty }) {
+                skipped.append(PendantSkippedEmptySession(manifestIndex: session.index, archiveID: archiveID))
+                continue
             }
-            report = PendantLibrarySyncReport(
-                loadedPageIdentities: load.sessions.flatMap { $0.contributions.map(\.identity) },
-                failedPages: load.failures + unreadable,
-                diagnostics: load.diagnostics,
-                exportedSessions: exported,
-                skippedEmptySessions: skipped,
-                failedExports: failed
-            )
-            if unreadable.isEmpty { break }
-            PendantPageIndex.forget(unreadable.map(\.identity), ledger: ledger)
+            let timestamps = session.contributions.compactMap(\.timestamp)
+            let lost = Set(session.contributions.map { GroupKey($0.identity) }).reduce(0) { $0 + (lostByBurst[$1] ?? 0) }
+            exported.append(PendantLibraryExportedSession(
+                manifestIndex: session.index, archiveID: archiveID, encounterKey: Self.encounterKey(for: session),
+                pageKeys: Self.pageKeys(for: session),
+                earliestTimestampMilliseconds: timestamps.min(), latestTimestampMilliseconds: timestamps.max(),
+                pageOffsets: Self.audioOffsets(of: session), lostPages: lost
+            ))
         }
-        return report!
+        return PendantLibrarySyncReport(
+            loadedPageIdentities: load.sessions.flatMap { $0.contributions.map(\.identity) },
+            failedPages: load.failures,
+            diagnostics: load.diagnostics,
+            exportedSessions: exported,
+            skippedEmptySessions: skipped
+        )
+    }
+
+    /// The WAV of one encounter (named by `archiveID`, as `describeForLibrary` reports it), made from the vault's pages
+    /// if it is not already below `wavRootURL`. A page that cannot be read now is forgotten, so the next sync reports it.
+    @discardableResult
+    public func exportEncounter(archiveID: String, wavRootURL: URL) throws -> DecodedSessionExport {
+        let exporter = try DecodedSessionExporter(rootURL: wavRootURL)
+        if let existing = exporter.existingExport(sessionID: archiveID) { return existing }
+        guard let session = metadataSessions().sessions.first(where: { (try? Self.archiveID(for: $0, ledger: ledger)) == archiveID }) else {
+            throw DecodedSessionExporterError.unknownSession(archiveID)
+        }
+        let full: PendantSessionManifest
+        do { full = try fullSession(from: session) } catch let failure as PendantVaultSessionPageFailureError {
+            PendantPageIndex.forget([failure.failure.identity], ledger: ledger)
+            throw DecodedSessionExporterError.corruptExport(sessionID: archiveID)
+        }
+        return try exporter.export(full, sessionID: archiveID)
+    }
+
+    /// Archive IDs of every encounter whose audio can be made from the vault right now.
+    public func rebuildableArchiveIDs() -> Set<String> {
+        Set(metadataSessions().sessions.compactMap { try? Self.archiveID(for: $0, ledger: ledger) })
     }
 
     /// Deletes pages that belong to no recording: encounters with no sound (`skippedArchiveIDs`, the pendant writes

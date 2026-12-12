@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Which page is showing. Shared so menu commands (⌘1…⌘4) can switch pages.
+/// Which page is showing. Shared so menu commands (⌘1…⌘5) can switch pages.
 @MainActor
 final class AppNavigation: ObservableObject {
     @Published var destination: Destination = .library

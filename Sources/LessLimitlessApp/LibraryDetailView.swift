@@ -30,12 +30,19 @@ struct LibraryDetailView: View {
     @State private var editingCleanText = false
     @State private var cleanTextDraft = ""
     @State private var cutNotice: String?
-    @StateObject private var playback = LibraryPlaybackController()
+    /// Not observed by this page: the player reports the time four times a second, and redrawing the whole page for
+    /// each report made scrolling choppy. `PlayerBar` and `ActiveLineTracker` observe it; the page keeps what it needs.
+    @State private var playback = LibraryPlaybackController()
+    @State private var playerReady = false
+    /// The transcript line being played, so only a change of line redraws the page.
+    @State private var activeLine: UUID?
 
     private var activity: Activity? { library.activity(for: draft.id) }
     private var isWorking: Bool { activity != nil || library.isCuttingConversations }
     /// Why this recording can't be cut or merged, or nil if it can.
-    private var cutBlocker: String? { library.conversationEditBlocker(for: draft) }
+    private var cutBlocker: String? { library.cutBlocker(for: draft) }
+    /// Why this recording can't be merged with its neighbours, or nil if it can.
+    private var mergeBlocker: String? { library.conversationEditBlocker(for: draft) }
 
     /// The pendant recordings just before and after this one in time.
     private var neighbors: (previous: LibraryRecording?, next: LibraryRecording?) {
@@ -54,14 +61,13 @@ struct LibraryDetailView: View {
     }
 
     private enum DetailTab: String, CaseIterable, Identifiable {
-        case overview, transcript, cleanText, notes
+        case overview, transcript, cleanText
         var id: Self { self }
         var label: String {
             switch self {
             case .overview: "Overview"
             case .transcript: "Transcript"
             case .cleanText: "Clean text"
-            case .notes: "Notes"
             }
         }
     }
@@ -73,6 +79,7 @@ struct LibraryDetailView: View {
         if !draft.decisions.isEmpty { listCard(.decisions, draft.decisions) }
         if !draft.actionItems.isEmpty { actionItemsCard }
         if !draft.openQuestions.isEmpty { listCard(.openQuestions, draft.openQuestions) }
+        notesCard
         if draft.latestSummary == nil {
             Text(draft.transcriptSegments.isEmpty
                  ? "Nothing to summarize until the recording is transcribed."
@@ -80,20 +87,6 @@ struct LibraryDetailView: View {
                  ? "Waiting for speaker names. Name them in the Transcript tab, then use Summarize in the toolbar."
                  : "No summary yet. Use Summarize in the toolbar.")
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private var cleanTextTab: some View {
-        if let clean = draft.latestCleanText {
-            cleanTextCard(clean)
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("The transcript written out as clean, readable text. It is sent to the provider chosen for Write Cleanly in Settings, and the original stays as it is.")
-                    .foregroundStyle(.secondary)
-                Button("Write Cleanly…") { confirmingClean = true }
-                    .disabled(draft.visibleSegments.isEmpty || settings.rewriteBackend == nil || isWorking)
-            }
         }
     }
 
@@ -110,7 +103,7 @@ struct LibraryDetailView: View {
 
     private var tabPicker: some View {
         Picker("Section", selection: $tab) {
-            ForEach(DetailTab.allCases) { (item: DetailTab) in
+            ForEach(DetailTab.allCases.filter { $0 != .cleanText || draft.latestCleanText != nil }) { (item: DetailTab) in
                 Text(item.label).tag(item)
             }
         }
@@ -127,9 +120,7 @@ struct LibraryDetailView: View {
             if !speakerLabels.isEmpty { speakersCard }
             transcriptBody
         case .cleanText:
-            cleanTextTab
-        case .notes:
-            notesCard
+            if let clean = draft.latestCleanText { cleanTextCard(clean) }
         }
     }
 
@@ -148,7 +139,7 @@ struct LibraryDetailView: View {
         }
         .onDeleteCommand { if !selectedLines.isEmpty { pendingDelete = selectedLines } }
         .onExitCommand { selectedLines = [] }
-        .safeAreaInset(edge: .bottom) { if draft.mediaRelativePath != nil { playerBar } }
+        .safeAreaInset(edge: .bottom) { if draft.mediaRelativePath != nil { PlayerBar(playback: playback) } }
         .navigationTitle(draft.title)
         .toolbar {
             // Its own item with a button-sized frame, so the spinner sits centred in its capsule instead of
@@ -167,60 +158,42 @@ struct LibraryDetailView: View {
                     Button("Summarize") { summarize() }
                         .disabled(settings.summaryBackend == nil || isWorking)
                 }
-                ShareLink(item: draft.markdown(), subject: Text(draft.title)) {
+                Menu {
+                    ShareLink(item: draft.markdown(), subject: Text(draft.title)) {
+                        Label("Share…", systemImage: "square.and.arrow.up")
+                    }
+                    Button("Copy as Markdown") { copyMarkdown() }
+                    Button("Save to File…") { save(nil) }
+                } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
-                .help("Share this recording as text")
+                .help("Share, copy or save this recording as text")
                 Menu {
-                    Menu("Copy") {
-                        Button("Everything (Markdown)") { copyMarkdown() }
-                        Divider()
-                        ForEach(LibraryExportPart.allCases.filter(draft.has)) { part in
-                            Button(part.title) { copy(part) }
-                        }
-                    }
-                    Menu("Save to File") {
-                        Button("Everything…") { save(nil) }
-                        Divider()
-                        ForEach(LibraryExportPart.allCases.filter(draft.has)) { part in
-                            Button("\(part.title)…") { save(part) }
-                        }
-                    }
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.down")
-                        .labelStyle(.titleAndIcon)
-                }
-                .help("Copy or save the whole recording, or one part of it")
-                Menu {
-                    Section {
-                        Button("Show Audio in Finder") { showInFinder() }
-                            .disabled(draft.mediaRelativePath == nil)
-                    }
                     Section("Conversations") {
                         Button("Split Recording at Current Position") { splitAtPlayhead() }
-                            .disabled(cutBlocker != nil || !playback.isReady || isWorking)
+                            .disabled(cutBlocker != nil || !playerReady || isWorking)
                             .help("Cuts this recording in two where the audio player is now. Play to the spot first.")
                         Button("Find Conversations…") { showingSuggestions = true }
                             .disabled(cutBlocker != nil || draft.transcriptSegments.isEmpty || settings.summaryBackend == nil || isWorking)
                         Button("Merge with Previous Conversation") { merge(with: neighbors.previous, isNext: false) }
-                            .disabled(cutBlocker != nil || neighbors.previous == nil || isWorking)
+                            .disabled(mergeBlocker != nil || neighbors.previous == nil || isWorking)
                         Button("Merge with Next Conversation") { merge(with: neighbors.next, isNext: true) }
-                            .disabled(cutBlocker != nil || neighbors.next == nil || isWorking)
+                            .disabled(mergeBlocker != nil || neighbors.next == nil || isWorking)
                     }
-                    Section("Language") {
+                    Section("Text") {
                         Button("Write Cleanly…") { confirmingClean = true }
                             .disabled(draft.visibleSegments.isEmpty || settings.rewriteBackend == nil || isWorking)
                         Button("Translate to English…") { confirmingTranslate = true }
                             .disabled(draft.transcriptSegments.isEmpty || !draft.englishSegments.isEmpty || draft.language == "en"
                                       || settings.rewriteBackend == nil || isWorking)
-                    }
-                    Section("Redo") {
                         Button("Transcribe Again") { transcribe() }
                             .disabled(settings.transcriptionChoice == nil || draft.mediaRelativePath == nil || isWorking)
                         Button("Summarize Again") { summarize() }
                             .disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
                     }
-                    Section("Delete") {
+                    Section("Audio") {
+                        Button("Show Audio in Finder") { showInFinder() }
+                            .disabled(draft.mediaRelativePath == nil)
                         Button("Delete Audio Only…") { confirmingDeleteAudio = true }
                             .disabled(draft.mediaRelativePath == nil || isWorking)
                         Button("Delete Audio and Text…", role: .destructive) { confirmingDelete = true }
@@ -328,6 +301,7 @@ struct LibraryDetailView: View {
             guard !Task.isCancelled else { return }
             await library.saveEdits(of: draft.id, title: draft.title, tags: draft.tags, notes: draft.notes)
         }
+        .onReceive(playback.$isReady) { playerReady = $0 }
         .onDisappear {
             playback.stop()
             // The debounce is cancelled with the view, so flush any edit it had not saved yet.
@@ -466,16 +440,26 @@ struct LibraryDetailView: View {
         return draft.transcriptSegments.compactMap(\.speaker).filter { seen.insert($0).inserted }
     }
 
-    /// For a voice the detector split in two: move this speaker's lines to another one.
-    private func mergeMenu(for label: String) -> some View {
-        Menu("Merge into…", systemImage: "arrow.triangle.merge") {
-            ForEach(speakerLabels.filter { $0 != label }, id: \.self) { other in
-                Button(draft.speakerName(other)) { Task { await library.mergeSpeakers(of: draft.id, from: label, into: other) } }
+    /// Hide this speaker's lines (background music), or for a voice split in two, merge it into another speaker.
+    private func speakerMenu(for label: String, lines: [TranscriptSegment]) -> some View {
+        let allHidden = lines.allSatisfy { draft.hiddenSegmentIDs.contains($0.id) }
+        return Menu {
+            Button(allHidden ? "Show Lines" : "Hide Lines", systemImage: allHidden ? "eye" : "eye.slash") {
+                Task { await library.setHidden(Set(lines.map(\.id)), !allHidden, in: draft.id) }
             }
+            if speakerLabels.count > 1 {
+                Menu("Merge into…") {
+                    ForEach(speakerLabels.filter { $0 != label }, id: \.self) { other in
+                        Button(draft.speakerName(other)) { Task { await library.mergeSpeakers(of: draft.id, from: label, into: other) } }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .fixedSize()
-        .help("Count this speaker's lines as another speaker's")
     }
 
     private var speakersCard: some View {
@@ -496,18 +480,12 @@ struct LibraryDetailView: View {
                         .buttonStyle(.borderless)
                         .help("Guessed from the voice. Confirm the name, or type another.")
                     }
-                    let allHidden = lines.allSatisfy { draft.hiddenSegmentIDs.contains($0.id) }
-                    Button(allHidden ? "Show lines" : "Hide lines", systemImage: allHidden ? "eye" : "eye.slash") {
-                        Task { await library.setHidden(Set(lines.map(\.id)), !allHidden, in: draft.id) }
-                    }
-                    .buttonStyle(.borderless)
-                    .help(allHidden ? "Show this speaker's lines again" : "Hide this speaker's lines, for example background music")
-                    if speakerLabels.count > 1 { mergeMenu(for: label) }
+                    speakerMenu(for: label, lines: lines)
                     Text("\(lines.count) lines · “\(lines.first?.text.trimmingCharacters(in: .whitespaces) ?? "")”")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            Text("Names show on every line from that speaker, and Summarize Again uses them. A name marked “Confirm” was guessed from the voice. If one person was split into two speakers, use Merge into… on one of them. Hidden lines stay in the transcript but are left out of summaries and exports.")
+            Text("Names show on every line and are used by summaries. Hidden lines are left out of summaries and exports.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding()
@@ -614,13 +592,11 @@ struct LibraryDetailView: View {
             Spacer()
             if !draft.transcriptSegments.isEmpty { copyButton(.transcript) }
         }
-        if cutBlocker == nil, !draft.transcriptSegments.isEmpty {
-            Text("Right-click a line to start a new conversation there.").font(.caption).foregroundStyle(.secondary)
-        }
         if draft.transcriptSegments.isEmpty {
             Text(transcriptEmptyState).foregroundStyle(.secondary)
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            ActiveLineTracker(playback: playback, segments: displayedSegments, active: $activeLine)
+            LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(displayedSegments) { segment in
                     segmentRow(segment)
                 }
@@ -690,7 +666,7 @@ struct LibraryDetailView: View {
     }
 
     private func segmentRow(_ segment: TranscriptSegment) -> some View {
-        let isActive = playback.currentTime >= segment.startTime && playback.currentTime < segment.endTime
+        let isActive = activeLine == segment.id
         let hidden = draft.hiddenSegmentIDs.contains(segment.id)
         let selected = selectedLines.contains(segment.id)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -701,23 +677,6 @@ struct LibraryDetailView: View {
                 .help("\(segment.startTime.formattedDuration) into the audio")
             Text("\(Text(segment.speaker.map { draft.speakerName($0) + ": " } ?? "").bold())\(segment.text)")
             Spacer(minLength: 0)
-            Menu {
-                Button(hidden ? "Show Line" : "Hide Line", systemImage: hidden ? "eye" : "eye.slash") {
-                    Task { await library.setHidden([segment.id], !hidden, in: draft.id) }
-                }
-                Divider()
-                Button("Delete Line…", systemImage: "trash") { pendingDelete = [segment.id] }
-                Button("Delete All Lines Above…", systemImage: "arrow.up.to.line") { pendingDelete = lines(.before, segment) }
-                    .disabled(lines(.before, segment).isEmpty)
-                Button("Delete All Lines Below…", systemImage: "arrow.down.to.line") { pendingDelete = lines(.after, segment) }
-                    .disabled(lines(.after, segment).isEmpty)
-            } label: {
-                Image(systemName: "ellipsis")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Hide or delete this line, or everything above or below it")
         }
         .opacity(hidden ? 0.45 : 1)
         .padding(6)
@@ -728,9 +687,15 @@ struct LibraryDetailView: View {
             // On a selected line the menu acts on the whole selection, otherwise on this line.
             let target = selected ? selectedLines : [segment.id]
             let count = target.count == 1 ? "Line" : "\(target.count) Lines"
-            Button("Hide \(count)") { hideLines(target) }
+            Button(hidden && target.count == 1 ? "Show Line" : "Hide \(count)") {
+                if hidden && target.count == 1 { Task { await library.setHidden([segment.id], false, in: draft.id) } } else { hideLines(target) }
+            }
             Button("Copy \(count)") { copyLines(target) }
             Button("Delete \(count)…", role: .destructive) { pendingDelete = target }
+            Button("Delete All Lines Above…", role: .destructive) { pendingDelete = lines(.before, segment) }
+                .disabled(lines(.before, segment).isEmpty)
+            Button("Delete All Lines Below…", role: .destructive) { pendingDelete = lines(.after, segment) }
+                .disabled(lines(.after, segment).isEmpty)
             Divider()
             if cutBlocker == nil {
                 Button("Start a New Conversation Here") { runCuts([ConversationCutRequest(time: segment.startTime, title: nil)]) }
@@ -750,61 +715,17 @@ struct LibraryDetailView: View {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
-    private var playerBar: some View {
-        HStack(spacing: 12) {
-            Button(action: { playback.toggle() }) {
-                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-            }
-            .disabled(!playback.isReady)
-            Button { playback.skip(by: -15) } label: { Image(systemName: "gobackward.15") }
-                .disabled(!playback.isReady)
-                .help("Back 15 seconds")
-            Button { playback.skip(by: 15) } label: { Image(systemName: "goforward.15") }
-                .disabled(!playback.isReady)
-                .help("Forward 15 seconds")
-            if let duration = playback.duration, duration > 0 {
-                Slider(
-                    value: Binding(
-                        get: { playback.currentTime },
-                        set: { playback.seek(to: $0) }
-                    ),
-                    in: 0...duration
-                )
-                .disabled(!playback.isReady)
-                Text("\(playback.currentTime.formattedDuration) / \(duration.formattedDuration)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            if let error = playback.errorMessage {
-                Text(error).font(.caption).foregroundStyle(.secondary)
-            }
-            Menu("\(playback.rate.formatted())×") {
-                ForEach([Float(0.75), 1, 1.25, 1.5, 2], id: \.self) { speed in
-                    Button { playback.setRate(speed) } label: {
-                        if playback.rate == speed { Label("\(speed.formatted())×", systemImage: "checkmark") } else { Text("\(speed.formatted())×") }
-                    }
-                }
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Playback speed")
-            Spacer()
-        }
-        .padding()
-        .background(.bar)
-    }
-
     private var menuActions: RecordingActions {
         let canTranscribe = settings.transcriptionChoice != nil && draft.mediaRelativePath != nil && !isWorking
         let canSummarize = settings.summaryBackend != nil && !draft.transcriptSegments.isEmpty && !isWorking
         return RecordingActions(
             transcribe: canTranscribe ? { transcribe() } : nil,
             summarize: canSummarize ? { summarize() } : nil,
-            togglePlayback: playback.isReady ? { playback.toggle() } : nil,
-            skipBack: playback.isReady ? { playback.skip(by: -15) } : nil,
-            skipForward: playback.isReady ? { playback.skip(by: 15) } : nil,
-            splitAtPlayhead: cutBlocker == nil && playback.isReady && !isWorking ? { splitAtPlayhead() } : nil,
-            mergeWithNext: cutBlocker == nil && neighbors.next != nil && !isWorking ? { merge(with: neighbors.next, isNext: true) } : nil,
+            togglePlayback: playerReady ? { playback.toggle() } : nil,
+            skipBack: playerReady ? { playback.skip(by: -15) } : nil,
+            skipForward: playerReady ? { playback.skip(by: 15) } : nil,
+            splitAtPlayhead: cutBlocker == nil && playerReady && !isWorking ? { splitAtPlayhead() } : nil,
+            mergeWithNext: mergeBlocker == nil && neighbors.next != nil && !isWorking ? { merge(with: neighbors.next, isNext: true) } : nil,
             copyMarkdown: { copyMarkdown() },
             showInFinder: draft.mediaRelativePath != nil ? { showInFinder() } : nil,
             delete: { confirmingDelete = true }
@@ -908,5 +829,66 @@ struct SpeakerNameField: View {
     private func commit() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed != name { save(trimmed) }
+    }
+}
+
+/// The play controls and the time. Observes the player, so only this bar is redrawn as the time moves.
+private struct PlayerBar: View {
+    @ObservedObject var playback: LibraryPlaybackController
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: { playback.toggle() }) {
+                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+            }
+            .disabled(!playback.isReady)
+            Button { playback.skip(by: -15) } label: { Image(systemName: "gobackward.15") }
+                .disabled(!playback.isReady)
+                .help("Back 15 seconds")
+            Button { playback.skip(by: 15) } label: { Image(systemName: "goforward.15") }
+                .disabled(!playback.isReady)
+                .help("Forward 15 seconds")
+            if let duration = playback.duration, duration > 0 {
+                Slider(
+                    value: Binding(
+                        get: { playback.currentTime },
+                        set: { playback.seek(to: $0) }
+                    ),
+                    in: 0...duration
+                )
+                .disabled(!playback.isReady)
+                Text("\(playback.currentTime.formattedDuration) / \(duration.formattedDuration)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if let error = playback.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+            }
+            Menu("\(playback.rate.formatted())×") {
+                ForEach([Float(0.75), 1, 1.25, 1.5, 2], id: \.self) { speed in
+                    Button { playback.setRate(speed) } label: {
+                        if playback.rate == speed { Label("\(speed.formatted())×", systemImage: "checkmark") } else { Text("\(speed.formatted())×") }
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Playback speed")
+            Spacer()
+        }
+        .padding()
+        .background(.bar)
+    }
+}
+
+/// Works out which transcript line is playing and tells the page when that changes, which is rarely.
+private struct ActiveLineTracker: View {
+    @ObservedObject var playback: LibraryPlaybackController
+    let segments: [TranscriptSegment]
+    @Binding var active: UUID?
+
+    var body: some View {
+        let current = playback.isReady ? segments.first { playback.currentTime >= $0.startTime && playback.currentTime < $0.endTime }?.id : nil
+        Color.clear.frame(height: 0).onChange(of: current) { _, line in if active != line { active = line } }
     }
 }

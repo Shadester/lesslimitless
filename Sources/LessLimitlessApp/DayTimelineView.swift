@@ -10,6 +10,16 @@ private struct DayBlock: Identifiable {
     var id: UUID { recording.id }
 }
 
+private extension LibraryRecording {
+    var isFromPendant: Bool { if case .pendant = source { return true } else { return false } }
+}
+
+/// What the user asked to delete, kept while they confirm.
+private enum PendingDelete {
+    case recordings([LibraryRecording])
+    case stretch(LibraryRecording, DateInterval)
+}
+
 private enum DayZoom: String, CaseIterable, Identifiable {
     case fit, four, sixteen
     var id: Self { self }
@@ -48,6 +58,8 @@ struct DayTimelineView: View {
     @State private var playingID: UUID?
     @State private var clickedPlayhead: Date?
     @State private var stopAt: TimeInterval?
+    @State private var pendingDelete: PendingDelete?
+    @State private var deleteError: String?
 
     private var dayInterval: DateInterval {
         DateInterval(start: day, end: Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400))
@@ -96,6 +108,20 @@ struct DayTimelineView: View {
             }
         }
         .sheet(isPresented: $showingRecap) { DayRecapSheet(day: day) }
+        .onDeleteCommand { pendingDelete = deleteRequest }
+        .confirmationDialog(
+            deleteTitle, isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible, presenting: pendingDelete
+        ) { pending in
+            Button("Delete", role: .destructive) { confirmDelete(pending) }
+        } message: { pending in
+            Text(deleteMessage(pending))
+        }
+        .alert("Could not delete", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+            Button("OK") { deleteError = nil }
+        } message: {
+            Text(deleteError ?? "")
+        }
         .task { pickInitialDay() }
         .task(id: loadKey) { await loadLevels() }
         .onChange(of: playback.currentTime) { _, time in
@@ -232,14 +258,24 @@ struct DayTimelineView: View {
 
     // MARK: actions
 
-    /// The one recording that contains the whole selection, if there is one.
-    private var selectedBlock: DayBlock? {
-        guard let selection else { return nil }
-        return blocks.first { $0.span.start <= selection.start.addingTimeInterval(1) && $0.span.end >= selection.end.addingTimeInterval(-1) }
+    /// The recordings the selection reaches into, with the part of the selection that lies inside each. A drag that
+    /// runs past a recording's edge (into the quiet before or after it) still counts as being in that recording.
+    private var touched: [(block: DayBlock, overlap: DateInterval)] {
+        guard let selection else { return [] }
+        return blocks.compactMap { block in
+            guard let overlap = selection.intersection(with: block.span), overlap.duration > 1 else { return nil }
+            return (block, overlap)
+        }
+    }
+
+    /// The one recording the selection is in, and the stretch of it that is selected.
+    private var selectedStretch: (block: DayBlock, overlap: DateInterval)? {
+        let hits = touched
+        return hits.count == 1 ? hits[0] : nil
     }
 
     private func canCut(_ recording: LibraryRecording) -> Bool {
-        library.conversationEditBlocker(for: recording) == nil
+        library.cutBlocker(for: recording) == nil
     }
 
     private var actionBar: some View {
@@ -247,15 +283,17 @@ struct DayTimelineView: View {
             if let selection {
                 Text("\(Self.time(selection.start))–\(Self.time(selection.end)) · \(Self.length(selection.duration))")
                     .font(.callout.monospacedDigit())
-                if let block = selectedBlock {
-                    selectionActions(block, selection)
+                if let hit = selectedStretch {
+                    selectionActions(hit.block, hit.overlap)
                 } else {
-                    Text("Select inside one recording to cut it out.").foregroundStyle(.secondary)
+                    Text("Select inside one recording to cut it out.").foregroundStyle(.secondary).lineLimit(1)
                 }
-                Spacer()
+                // Pinned to the right, so a narrow window squeezes the title field and not the buttons that matter.
+                Spacer(minLength: 8)
+                deleteButton
                 Button("Clear") { self.selection = nil }
             } else {
-                Text("Drag along the lane to select a stretch. Click a recording to select all of it.").foregroundStyle(.secondary)
+                Text("Drag along the lane to select a stretch, or click a recording to select all of it. Then cut it out or delete it.").foregroundStyle(.secondary)
                 Spacer()
             }
         }
@@ -268,14 +306,92 @@ struct DayTimelineView: View {
         let cuttable = canCut(block.recording)
         TextField("Title of the conversation", text: $title)
             .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: 260)
+            .frame(minWidth: 100, maxWidth: 260)
         Button("Cut Out as Conversation") { cut(block.recording, selection) }
             .disabled(!cuttable || library.isCuttingConversations)
-            .help(cuttable ? "Makes this stretch its own recording. The rest is kept, but not transcribed." : (library.conversationEditBlocker(for: block.recording) ?? ""))
+            .help(cuttable ? "Makes this stretch its own recording. The rest is kept, but not transcribed." : (library.cutBlocker(for: block.recording) ?? ""))
         Button("Open") { openedID = block.recording.id }
         if block.recording.processingState != .ready && block.recording.processingState != .processing {
             Button("Transcribe") { transcribe(block.recording) }
                 .disabled(settings.transcriptionChoice == nil)
+        }
+    }
+
+    // MARK: delete
+
+    /// Recordings the selection covers from end to end (within a second). A recording that crosses midnight is only
+    /// covered when the whole of it is, not just today's part.
+    private var coveredBlocks: [DayBlock] {
+        guard let selection else { return [] }
+        return blocks.filter { block in
+            let full = block.recording.wallSpan(audioSeconds: audioSeconds[block.id]) ?? block.span
+            return selection.start <= full.start.addingTimeInterval(1) && selection.end >= full.end.addingTimeInterval(-1)
+        }
+    }
+
+    /// What Delete would remove: the recordings the selection covers, else the stretch inside one recording.
+    private var deleteRequest: PendingDelete? {
+        guard selection != nil else { return nil }
+        let covered = coveredBlocks
+        if !covered.isEmpty { return .recordings(covered.map(\.recording)) }
+        if let hit = selectedStretch { return .stretch(hit.block.recording, hit.overlap) }
+        return nil
+    }
+
+    @ViewBuilder
+    private var deleteButton: some View {
+        switch deleteRequest {
+        case .recordings(let list):
+            Button(list.count == 1 ? "Delete Recording…" : "Delete \(list.count) Recordings…", role: .destructive) { pendingDelete = deleteRequest }
+        case .stretch(let recording, _):
+            let blocker = library.cutBlocker(for: recording)
+            Button("Delete Selection…", role: .destructive) { pendingDelete = deleteRequest }
+                .disabled(blocker != nil || library.isCuttingConversations)
+                .help(blocker ?? "Removes this stretch of sound. What is left on either side stays as its own recording.")
+        case nil:
+            Button("Delete…", role: .destructive) {}
+                .disabled(true)
+                .help("Select a stretch inside one recording, or a whole recording, to delete it.")
+        }
+    }
+
+    private var deleteTitle: String {
+        switch pendingDelete {
+        case .recordings(let list)?: list.count == 1 ? "Delete “\(list[0].title)”?" : "Delete \(list.count) recordings?"
+        case .stretch(let recording, let range)?: "Delete \(Self.time(range.start))–\(Self.time(range.end)) (\(Self.length(range.duration))) from “\(recording.title)”?"
+        case nil: ""
+        }
+    }
+
+    private func deleteMessage(_ pending: PendingDelete) -> String {
+        switch pending {
+        case .recordings(let list):
+            "\(list.count == 1 ? "Its" : "Their") audio, transcript, summary and tasks are removed permanently. This can't be undone."
+                + (list.count > 1 ? " Recordings only partly inside the selection are kept." : "")
+        case .stretch(let recording, _):
+            "That sound, and the transcript lines in it, are removed permanently. This can't be undone. "
+                + (recording.isFromPendant
+                   ? "Cuts fall on the pendant's 1.5 second pages, so each edge can be off by about that much."
+                   : "What is left on either side is saved again as its own recording.")
+        }
+    }
+
+    private func confirmDelete(_ pending: PendingDelete) {
+        selection = nil
+        stopPlayback()
+        Task {
+            switch pending {
+            case .recordings(let list):
+                await library.deleteRecordings(ids: Set(list.map(\.id)), encounterGapMilliseconds: settings.encounterGapMilliseconds)
+            case .stretch(let recording, let range):
+                let done = await library.deleteRange(
+                    of: recording, from: range.start, to: range.end,
+                    encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                    job: settings.transcriptionChoice,
+                    summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                )
+                if !done { deleteError = library.errorMessage ?? "The stretch could not be deleted." }
+            }
         }
     }
 
@@ -317,15 +433,19 @@ struct DayTimelineView: View {
     private func loadLevels() async {
         for block in blocks {
             let recording = block.recording
-            guard let path = recording.mediaRelativePath, loadedPath[recording.id] != path,
-                  let url = await library.mediaURL(for: recording) else { continue }
+            guard let path = recording.mediaRelativePath, loadedPath[recording.id] != path else { continue }
             let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LessLimitless/levels")
-            let result = await Task.detached(priority: .utility) { () -> (TimeInterval?, [UInt8]?) in
-                let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
-                return (WAVInfo.seconds(of: url), AudioLevels.cachedPerSecond(of: url, cacheKey: "\(path)|\(size ?? 0)", cacheDirectory: caches))
-            }.value
-            if let seconds = result.0 { audioSeconds[recording.id] = seconds }
-            if let values = result.1 { levels[recording.id] = values }
+            // The cache is looked at first: asking for the audio may mean decoding it from the pendant's pages.
+            var profile = await Task.detached(priority: .utility) { AudioLevels.cachedProfile(cacheKey: path, cacheDirectory: caches) }.value
+            if profile == nil, let url = await library.mediaURL(for: recording) {
+                profile = try? await AudioFiles.withPCMWAV(url) { wav in
+                    await Task.detached(priority: .utility) { AudioLevels.profile(of: wav, cacheKey: path, cacheDirectory: caches) }.value
+                }
+            }
+            if let profile {
+                audioSeconds[recording.id] = profile.seconds
+                levels[recording.id] = profile.levels
+            }
             loadedPath[recording.id] = path
         }
     }

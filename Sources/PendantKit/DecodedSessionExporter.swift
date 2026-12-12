@@ -38,6 +38,7 @@ public enum DecodedSessionExporterError: Error, Equatable, Sendable {
     case decodeFailed
     case collision(sessionID: String, existingHash: String, incomingHash: String)
     case corruptExport(sessionID: String)
+    case unknownSession(String)
 }
 
 /// One voice burst of an encounter: consecutive pages of the same device, session and run.

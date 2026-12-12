@@ -45,7 +45,7 @@ Summaries, Write Cleanly and Translate use one of these. Pick it in Settings.
 flowchart LR
     P[Pendant] -- BLE pages --> V[Raw page vault<br/>ledger + journal + page facts]
     V --> A[Assembler<br/>encounters by 2 min gap]
-    A --> E[Streaming exporter<br/>one WAV per encounter]
+    A --> E[Streaming exporter<br/>one WAV per encounter, made when needed]
     M[Mac audio + mic] --> L[(Library)]
     E --> L
     L --> W[whisper.cpp<br/>words + timestamps]

@@ -151,6 +151,25 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: exportDir.path))
     }
 
+    func testDeletingAMacCaptureRemovesItsFolderWithTheRawSegmentsButNotItsNeighbours() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func capture(_ name: String) throws -> URL {
+            let folder = root.appendingPathComponent("MacCapture/\(name)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for file in ["recording.m4a", "screen-1.caf", "manifest.json"] { try Data([1]).write(to: folder.appendingPathComponent(file)) }
+            return folder
+        }
+        let doomed = try capture("aaa"), neighbour = try capture("bbb")
+        let store = try LocalLibraryStore(rootURL: root)
+        let recording = LibraryRecording(title: "Capture", source: .systemAudio, mediaRelativePath: "MacCapture/aaa/recording.m4a")
+        try await store.upsert(recording)
+        try await store.delete(id: recording.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: doomed.path), "the raw segments would keep the deleted sound on disk")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: neighbour.appendingPathComponent("screen-1.caf").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("MacCapture").path))
+    }
+
     /// `actionItems` and `language` postdate recordings already saved to disk.
     /// This writes a v1 `library.json` with neither key at all — the shape
     /// every pre-existing install has on disk — and asserts it still loads

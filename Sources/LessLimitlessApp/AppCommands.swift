@@ -20,12 +20,12 @@ struct AppCommands: Commands {
         CommandGroup(after: .sidebar) {
             Divider()
             Button("Library") { navigation.destination = .library }.keyboardShortcut("1")
-            Button("Pendant") { navigation.destination = .pendant }.keyboardShortcut("2")
+            Button("Day") { navigation.destination = .day }.keyboardShortcut("2")
             Button("Speakers") { navigation.destination = .speakers }.keyboardShortcut("3")
+            Button("Pendant") { navigation.destination = .pendant }.keyboardShortcut("4")
             if settings.showMacRecording {
-                Button("Record") { navigation.destination = .record }.keyboardShortcut("4")
+                Button("Record") { navigation.destination = .record }.keyboardShortcut("5")
             }
-            Button("Day") { navigation.destination = .day }.keyboardShortcut("5")
         }
         CommandMenu("Pendant") {
             Button("Sync Now") {

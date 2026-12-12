@@ -21,6 +21,13 @@ final class LibraryController: ObservableObject {
     /// False until the first read of the library has finished.
     @Published private(set) var hasLoaded = false
     private var isSyncingPendant = false
+    /// The gap that splits the pendant's pages into recordings, as last used. It decides the names of the audio files,
+    /// so audio made on demand must use the same one as the sync that imported the recording.
+    var encounterGapMilliseconds = PendantSessionAssembler.defaultEncounterGapMilliseconds
+    /// Audio being made from the vault's pages, by archive ID, so two askers wait for one build.
+    private var audioBuilds: [String: Task<Bool, Never>] = [:]
+    /// The most the folder of decoded pendant audio may hold. Older audio is made again from the vault when needed.
+    private static let pendantAudioCacheBytes: Int64 = 200_000_000
     /// How many pages the last sync deleted because they belonged to no recording.
     @Published private(set) var removedUnusedPages = 0
     /// True while a split or merge runs; background syncs and the transcription queue wait for it.
@@ -192,18 +199,7 @@ final class LibraryController: ObservableObject {
     }
 
     func delete(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
-        guard let store else { return }
-        let activity = begin(.deleting, recording: recording.id)
-        defer { end(activity) }
-        // Pages first: deleting the recording first and failing here would let the next
-        // sync rebuild it from the vault.
-        await forgetPendantData(of: [recording], encounterGapMilliseconds: encounterGapMilliseconds)
-        do {
-            try await store.delete(id: recording.id)
-            await reload()
-        } catch {
-            errorMessage = "Could not delete the recording"
-        }
+        await deleteRecordings(ids: [recording.id], encounterGapMilliseconds: encounterGapMilliseconds)
     }
 
     /// Deletes only a recording's audio and its pendant pages in the vault. Transcript,
@@ -233,25 +229,31 @@ final class LibraryController: ObservableObject {
     @discardableResult
     func deleteRecordings(ids: Set<UUID>, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
         guard let store else { return 0 }
-        let activity = begin(.deleting)
-        defer { end(activity) }
         let doomed = recordings.filter { ids.contains($0.id) }
-        await forgetPendantData(of: doomed, encounterGapMilliseconds: encounterGapMilliseconds)
-        var count = 0
-        var failures = 0
+        // Their encounter keys go into the registry first, so a sync that runs before the pages are gone skips them
+        // (a recording from before keys existed has none; it is found by its start time in the cleanup below).
+        try? deletedEncounters.insert(doomed.compactMap(\.pendantEncounterKey))
+        var removed: [LibraryRecording] = []
         for recording in doomed {
             do {
                 try await store.delete(id: recording.id)
-                count += 1
+                removed.append(recording)
             } catch {
-                failures += 1
+                errorMessage = "Could not delete \(doomed.count - removed.count) recording(s)"
             }
         }
-        if failures > 0 {
-            errorMessage = "Could not delete \(failures) recording(s)"
-        }
         await reload()
-        return count
+        // The rows are gone now. Removing the pages from the raw vault takes seconds, so it goes on behind them, shown
+        // in the sidebar.
+        if removed.contains(where: { if case .pendant = $0.source { return true } else { return false } }) {
+            let cleanup = begin(.deleting)
+            setStage("Removing the pendant's pages", for: cleanup)
+            Task {
+                await forgetPendantData(of: removed, encounterGapMilliseconds: encounterGapMilliseconds)
+                end(cleanup)
+            }
+        }
+        return removed.count
     }
 
     private var vaultRootURL: URL { rootURL.appendingPathComponent("RawPageVault", isDirectory: true) }
@@ -284,12 +286,76 @@ final class LibraryController: ObservableObject {
         try? deletedEncounters.insert(Array(keys))
     }
 
+    /// The audio file of a recording. A pendant recording's WAV is a cache of what the vault's pages decode to:
+    /// when it is gone it is made again here, and the file is marked as used so pruning keeps it the longest.
     func mediaURL(for recording: LibraryRecording) async -> URL? {
-        guard let store else { return nil }
-        return try? await store.mediaURL(for: recording)
+        guard let store, let url = try? await store.mediaURL(for: recording) else { return nil }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            guard case .pendant = recording.source, await rebuildPendantAudio(at: url, for: recording.id) else { return url }
+        }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return url
     }
 
-    /// Decodes any pendant pages sitting in the raw vault into playable WAV sessions
+    /// Decodes one pendant encounter's pages into the WAV `url` names (`PendantAudio/<archiveID>.wav.export/audio.wav`).
+    private func rebuildPendantAudio(at url: URL, for recordingID: UUID) async -> Bool {
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        guard folder.hasSuffix(".wav.export") else { return false }
+        let archiveID = String(folder.dropLast(".wav.export".count))
+        if let running = audioBuilds[archiveID] { return await running.value }
+        let vaultRootURL = vaultRootURL
+        let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
+        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        let gap = encounterGapMilliseconds
+        let build = Task { @MainActor () -> Bool in
+            let activity = begin(.preparingAudio, recording: recordingID)
+            defer { end(activity); audioBuilds[archiveID] = nil }
+            return await Task.detached(priority: .userInitiated) {
+                guard let pipeline = try? PendantVaultSessionPipeline(
+                    vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: gap)
+                ) else { return false }
+                return (try? pipeline.exportEncounter(archiveID: archiveID, wavRootURL: wavRootURL)) != nil
+            }.value
+        }
+        audioBuilds[archiveID] = build
+        let done = await build.value
+        if !done { errorMessage = "Could not make this recording's audio from the pendant's stored pages" }
+        return done
+    }
+
+    /// Deletes the decoded audio that was used longest ago until the folder is under the limit. Only audio that can be
+    /// made again from the vault is deleted, and nothing used in the last ten minutes.
+    func prunePendantAudio() async {
+        let vaultRootURL = vaultRootURL
+        let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
+        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        let gap = encounterGapMilliseconds
+        let limit = Self.pendantAudioCacheBytes
+        await Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let folders = try? fm.contentsOfDirectory(at: wavRootURL, includingPropertiesForKeys: nil) else { return }
+            var entries: [(url: URL, bytes: Int64, used: Date)] = []
+            for folder in folders where folder.lastPathComponent.hasSuffix(".wav.export") && !folder.lastPathComponent.hasPrefix(".") {
+                let files = (fm.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey]))?.compactMap { $0 as? URL } ?? []
+                let bytes = files.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0) }
+                let used = (try? folder.appendingPathComponent("audio.wav").resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                entries.append((folder, bytes, used))
+            }
+            var total = entries.reduce(Int64(0)) { $0 + $1.bytes }
+            guard total > limit,
+                  let pipeline = try? PendantVaultSessionPipeline(vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: gap))
+            else { return }
+            let rebuildable = pipeline.rebuildableArchiveIDs()
+            let recent = Date().addingTimeInterval(-600)
+            for entry in entries.sorted(by: { $0.used < $1.used }) where total > limit {
+                let id = String(entry.url.lastPathComponent.dropLast(".wav.export".count))
+                guard entry.used < recent, rebuildable.contains(id) else { continue }
+                if (try? fm.removeItem(at: entry.url)) != nil { total -= entry.bytes }
+            }
+        }.value
+    }
+
+    /// Works out the recordings in the pendant pages sitting in the raw vault (their audio is decoded when first needed)
     /// and registers ones not already in the library. Safe to call repeatedly:
     /// sessions already present (matched by their derived archive path) are skipped.
     @discardableResult
@@ -299,10 +365,10 @@ final class LibraryController: ObservableObject {
         while isSyncingPendant { try? await Task.sleep(for: .milliseconds(100)) }
         isSyncingPendant = true
         defer { isSyncingPendant = false }
+        self.encounterGapMilliseconds = encounterGapMilliseconds
         errorMessage = nil // an old failure must not be reported as this sync's result
         removedUnusedPages = 0
         let vaultRootURL = rootURL.appendingPathComponent("RawPageVault", isDirectory: true)
-        let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
         let deletedKeys = deletedEncounters.keys
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
         let report: PendantLibrarySyncReport
@@ -312,7 +378,7 @@ final class LibraryController: ObservableObject {
                     vaultRootURL: vaultRootURL,
                     assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
                 )
-                let report = try pipeline.exportToLibrary(wavRootURL: wavRootURL, skippingEncounterKeys: deletedKeys)
+                let report = pipeline.describeForLibrary(skippingEncounterKeys: deletedKeys)
                 // Pages that belong to no recording (silent ones, and those of deleted recordings) are not kept.
                 let removed = (try? pipeline.removeUnownedPages(
                     skippedArchiveIDs: Set(report.skippedEmptySessions.map(\.archiveID)), deletedKeys: deletedKeys,
@@ -395,12 +461,8 @@ final class LibraryController: ObservableObject {
                 errorMessage = "Could not register a pendant recording in the library"
             }
         }
-        // One encounter failing to decode must not hide that the rest of the sync
-        // succeeded, but it also must not be silently dropped.
-        if !report.failedExports.isEmpty {
-            errorMessage = "\(report.failedExports.count) pendant recording(s) could not be decoded and were skipped"
-        }
         if importedCount > 0 { await reload() }
+        await prunePendantAudio()
         return importedCount
     }
 
@@ -456,7 +518,7 @@ final class LibraryController: ObservableObject {
     /// `incremental`: when the audio only grew at its end since the transcript was made, transcribe just the new
     /// part and keep the lines before it (with the user's edits and speaker names). "Transcribe Again" is not incremental.
     func transcribe(_ recording: LibraryRecording, job choice: TranscriptionChoice, incremental: Bool = false) async {
-        guard let store, let mediaURL = await mediaURL(for: recording), !mediaURL.hasDirectoryPath else {
+        guard let store, let storedURL = await mediaURL(for: recording), !storedURL.hasDirectoryPath else {
             errorMessage = "Transcription requires a single local audio file"
             return
         }
@@ -465,6 +527,20 @@ final class LibraryController: ObservableObject {
         let activity = begin(.transcribing, recording: recording.id)
         defer { end(activity) }
 
+        // whisper.cpp and the rest read 16-bit WAV; a Mac capture (M4A) gets a temporary one.
+        do {
+            try await AudioFiles.withPCMWAV(storedURL) { wav in
+                await runTranscription(of: recording, with: choice, incremental: incremental, mediaURL: wav, activity: activity)
+            }
+        } catch {
+            _ = try? await store.update(id: recording.id) { $0.processingState = .failed }
+            errorMessage = "Transcription failed: the audio could not be read"
+            await reload()
+        }
+    }
+
+    private func runTranscription(of recording: LibraryRecording, with choice: TranscriptionChoice, incremental: Bool, mediaURL: URL, activity: UUID) async {
+        guard let store else { return }
         let audioSeconds = WAVInfo.seconds(of: mediaURL)
         // Starts a little before where the old transcript ends, so a sentence cut in two is written whole.
         let tailStart: TimeInterval? = {
@@ -914,6 +990,7 @@ final class LibraryController: ObservableObject {
             transcriptionQueueCompleted += 1
         }
         await learnVoices()
+        await prunePendantAudio()
     }
 
     /// Re-transcribes every recording with local media, regardless of its
@@ -1054,12 +1131,7 @@ extension LibraryController {
         encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         errorMessage = nil
-        guard let url = await mediaURL(for: recording), let seconds = WAVInfo.seconds(of: url),
-              let from = recording.audioOffset(atWallClock: start, edge: .start, audioSeconds: seconds),
-              let to = recording.audioOffset(atWallClock: end, edge: .end, audioSeconds: seconds), to > from + 1 else {
-            errorMessage = "Select a stretch inside one recording"
-            return false
-        }
+        guard let (from, to, seconds) = await audioRange(of: recording, from: start, to: end) else { return false }
         let clean = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (clean?.isEmpty ?? true) ? nil : clean
         var requests: [ConversationCutRequest] = []
@@ -1072,10 +1144,57 @@ extension LibraryController {
         return done
     }
 
-    /// Why a recording cannot be cut or merged, or nil if it can.
+    /// The stretch between two times of day as positions in the recording's audio, and the audio's length.
+    private func audioRange(of recording: LibraryRecording, from start: Date, to end: Date) async -> (from: TimeInterval, to: TimeInterval, seconds: TimeInterval)? {
+        guard let url = await mediaURL(for: recording), let seconds = AudioFiles.seconds(of: url),
+              let from = recording.audioOffset(atWallClock: start, edge: .start, audioSeconds: seconds),
+              let to = recording.audioOffset(atWallClock: end, edge: .end, audioSeconds: seconds), to > from + 1 else {
+            errorMessage = "Select a stretch inside one recording"
+            return nil
+        }
+        return (from, to, seconds)
+    }
+
+    /// Deletes the stretch between two times of day from a recording: cuts around it, then deletes the piece in the middle. What is left on either side stays as its own recording. Cuts fall on the pendant's pages, so each
+    /// edge can be off by about a page (1.5 seconds).
+    func deleteRange(
+        of recording: LibraryRecording, from start: Date, to end: Date,
+        encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
+    ) async -> Bool {
+        errorMessage = nil
+        guard let (from, to, seconds) = await audioRange(of: recording, from: start, to: end) else { return false }
+        var requests: [ConversationCutRequest] = []
+        if from > 2 { requests.append(ConversationCutRequest(time: from, title: nil)) }
+        if to < seconds - 2 { requests.append(ConversationCutRequest(time: to, title: nil)) }
+        guard !requests.isEmpty else {
+            return await deleteRecordings(ids: [recording.id], encounterGapMilliseconds: encounterGapMilliseconds) == 1
+        }
+        // Nothing is transcribed yet: the middle piece is about to go, and the rest is done once it has.
+        guard let pieces = await splitPieces(recording, at: requests, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) else { return false }
+        guard pieces.count == requests.count + 1 else {
+            errorMessage = "The stretch was cut apart, but could not be deleted. Delete the middle recording from the Library."
+            return false
+        }
+        let middle = from > 2 ? pieces[1] : pieces[0]
+        await deleteRecordings(ids: [middle], encounterGapMilliseconds: encounterGapMilliseconds)
+        await finishCutting(ids: pieces.filter { $0 != middle }, job: job, summaryBackend: summaryBackend)
+        return true
+    }
+
+    /// Why a recording cannot be cut (or have a stretch deleted), or nil if it can. A pendant recording is cut at the
+    /// pendant's pages; a Mac capture is cut out of its audio file.
+    func cutBlocker(for recording: LibraryRecording) -> String? {
+        guard recording.mediaRelativePath != nil else { return "The audio was deleted, so this recording can't be cut." }
+        switch recording.source {
+        case .pendant, .macApplication, .systemAudio: return nil
+        case .imported: return "Imported recordings can't be cut."
+        }
+    }
+
+    /// Why a recording cannot be merged, or nil if it can. Joining works on the pendant's pages, so only pendant recordings.
     func conversationEditBlocker(for recording: LibraryRecording) -> String? {
-        guard case .pendant = recording.source else { return "Only pendant recordings can be cut or merged." }
-        guard recording.mediaRelativePath != nil else { return "The audio was deleted, so this recording can't be cut or merged." }
+        guard case .pendant = recording.source else { return "Only pendant recordings can be merged." }
+        guard recording.mediaRelativePath != nil else { return "The audio was deleted, so this recording can't be merged." }
         return nil
     }
 
@@ -1089,17 +1208,71 @@ extension LibraryController {
         job: TranscriptionChoice?,
         summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
-        guard let store, !requests.isEmpty, !isCuttingConversations else { return false }
+        await splitPieces(recording, at: requests, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend) != nil
+    }
+
+    /// The pieces the recording became, in time order (the first is the recording itself), or nil when nothing was cut.
+    func splitPieces(
+        _ recording: LibraryRecording,
+        at requests: [ConversationCutRequest],
+        encounterGapMilliseconds: UInt64,
+        job: TranscriptionChoice?,
+        summaryBackend: (any SummaryBackend)?
+    ) async -> [UUID]? {
+        guard let store, !requests.isEmpty, !isCuttingConversations else { return nil }
         errorMessage = nil
-        if let blocker = conversationEditBlocker(for: recording) { errorMessage = blocker; return false }
-        guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return false }
+        if let blocker = cutBlocker(for: recording) { errorMessage = blocker; return nil }
+        guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return nil }
         isCuttingConversations = true
         defer { isCuttingConversations = false }
         let activity = begin(.cutting, recording: recording.id)
         defer { end(activity) }
 
-        // Where each requested time falls on the pendant's pages. Cutting never goes into the chosen line:
-        // the audio starts at the page boundary at or just before the time.
+        // Make the pieces: the pendant's are found again from its pages, a Mac capture's are cut out of its audio file.
+        // Either way: the recording and the new ones in time order, and where each cut fell in the audio.
+        let made: (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)])?
+        if case .pendant = recording.source {
+            made = await cutPendantPieces(recording, at: requests, encounterGapMilliseconds: encounterGapMilliseconds)
+        } else {
+            made = await cutCapturePieces(recording, at: requests)
+        }
+        guard let (ids, cuts) = made else { return nil }
+
+        let hadTranscript = recording.processingState == .ready
+        let pieces = recording.transcriptSegments.cut(at: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
+        for (index, id) in ids.enumerated() {
+            do {
+                try await store.update(id: id) { latest in
+                    if hadTranscript {
+                        latest.transcriptSegments = pieces[index]
+                        latest.englishSegments = []
+                        latest.language = recording.language
+                        latest.processingState = .ready
+                    }
+                    // A part the user cut away from a conversation is not transcribed unless they ask for it.
+                    let skipped = (index < cuts.count && cuts[index].request.skipBefore)
+                        || (index > 0 && cuts[index - 1].request.skipAfter)
+                    if skipped && !hadTranscript { latest.skipTranscription = true }
+                    // A summary of the whole recording says nothing true about a part of it.
+                    latest.generatedArtifacts = []
+                    if index > 0 {
+                        latest.tags = recording.tags
+                        if let title = cuts[index - 1].request.title { latest.title = title }
+                    }
+                }
+            } catch { errorMessage = "Could not update a part of the cut recording" }
+        }
+        await reload()
+        await finishCutting(ids: ids, job: job, summaryBackend: summaryBackend)
+        return ids
+    }
+
+    /// The cut is stored against the pendant's own pages and applied whenever pages are assembled; a sync then
+    /// creates the new recordings. Cutting never goes into the chosen line: the audio starts at the page boundary at
+    /// or just before the time.
+    private func cutPendantPieces(
+        _ recording: LibraryRecording, at requests: [ConversationCutRequest], encounterGapMilliseconds: UInt64
+    ) async -> (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)])? {
         struct Plan { let key: String; let cuts: [(request: ConversationCutRequest, pageKey: String, offset: TimeInterval)] }
         let vaultRootURL = vaultRootURL
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
@@ -1118,48 +1291,77 @@ extension LibraryController {
         }.value
         guard let plan else {
             errorMessage = "Could not find that point in the pendant's stored pages. They may have been deleted."
-            return false
+            return nil
         }
 
         var stored = boundaries
-        do { try stored.split(at: plan.cuts.map(\.pageKey)) } catch { errorMessage = "Could not save the cut"; return false }
-        guard case .pendant(let deviceName) = recording.source else { return false }
+        do { try stored.split(at: plan.cuts.map(\.pageKey)) } catch { errorMessage = "Could not save the cut"; return nil }
+        guard case .pendant(let deviceName) = recording.source else { return nil }
         await syncPendant(deviceName: deviceName, encounterGapMilliseconds: encounterGapMilliseconds)
 
         // The first piece is the recording we cut; each later piece was created from the page it starts at.
         let later = plan.cuts.map { cut in recordings.first { $0.pendantEncounterKey == cut.pageKey } }
         guard later.allSatisfy({ $0 != nil }) else {
             errorMessage = "The cut was saved, but some new recordings were not created. Sync again to finish."
-            return false
+            return nil
         }
-        let ids = [recording.id] + later.compactMap { $0?.id }
-        let hadTranscript = recording.processingState == .ready
-        let pieces = recording.transcriptSegments.cut(at: plan.cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
-        for (index, id) in ids.enumerated() {
-            do {
-                try await store.update(id: id) { latest in
-                    if hadTranscript {
-                        latest.transcriptSegments = pieces[index]
-                        latest.englishSegments = []
-                        latest.language = recording.language
-                        latest.processingState = .ready
-                    }
-                    // A part the user cut away from a conversation is not transcribed unless they ask for it.
-                    let skipped = (index < plan.cuts.count && plan.cuts[index].request.skipBefore)
-                        || (index > 0 && plan.cuts[index - 1].request.skipAfter)
-                    if skipped && !hadTranscript { latest.skipTranscription = true }
-                    // A summary of the whole recording says nothing true about a part of it.
-                    latest.generatedArtifacts = []
-                    if index > 0 {
-                        latest.tags = recording.tags
-                        if let title = plan.cuts[index - 1].request.title { latest.title = title }
-                    }
-                }
-            } catch { errorMessage = "Could not update a part of the cut recording" }
+        return ([recording.id] + later.compactMap { $0?.id }, plan.cuts.map { ($0.request, $0.offset) })
+    }
+
+    /// Cuts a Mac capture's audio at the requested times. Each piece is written to a new folder of its own (so deleting
+    /// one never touches another), the recording takes the first piece's file and a new recording is made for each later
+    /// piece. Only then is the old capture folder, with its raw segments, removed. If anything fails, the original is
+    /// left as it was.
+    private func cutCapturePieces(
+        _ recording: LibraryRecording, at requests: [ConversationCutRequest]
+    ) async -> (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)])? {
+        guard let store, let source = await mediaURL(for: recording), let seconds = AudioFiles.seconds(of: source) else {
+            errorMessage = "Could not read this recording's audio"
+            return nil
         }
-        await reload()
-        await finishCutting(ids: ids, job: job, summaryBackend: summaryBackend)
-        return true
+        // Cuts a second or less from an end or from each other would make an empty piece: left out.
+        var cuts: [(request: ConversationCutRequest, offset: TimeInterval)] = []
+        var previous: TimeInterval = 0
+        for request in requests.sorted(by: { $0.time < $1.time }) where request.time > previous + 1 && request.time < seconds - 1 {
+            cuts.append((request, request.time))
+            previous = request.time
+        }
+        guard !cuts.isEmpty else { errorMessage = "Nothing to cut there"; return nil }
+
+        let edges = [0] + cuts.map(\.offset) + [seconds]
+        let captureRoot = rootURL.appendingPathComponent("MacCapture", isDirectory: true)
+        let folders = edges.dropLast().map { _ in captureRoot.appendingPathComponent(UUID().uuidString, isDirectory: true) }
+        var created: [UUID] = []
+        do {
+            for (index, folder) in folders.enumerated() {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try await AudioFiles.exportRange(of: source, from: edges[index], to: edges[index + 1], destination: folder.appendingPathComponent("recording.m4a"))
+            }
+            // The new recordings first: if one cannot be saved, the original has not been touched.
+            for index in 1..<folders.count {
+                let piece = LibraryRecording(
+                    title: "\(recording.title) (\(index + 1))", source: recording.source,
+                    mediaRelativePath: "MacCapture/\(folders[index].lastPathComponent)/recording.m4a",
+                    startedAt: recording.startedAt.addingTimeInterval(edges[index]),
+                    endedAt: recording.startedAt.addingTimeInterval(edges[index + 1])
+                )
+                try await store.create(piece)
+                created.append(piece.id)
+            }
+            try await store.update(id: recording.id) { latest in
+                latest.mediaRelativePath = "MacCapture/\(folders[0].lastPathComponent)/recording.m4a"
+                latest.endedAt = recording.startedAt.addingTimeInterval(edges[1])
+            }
+        } catch {
+            for id in created { try? await store.delete(id: id) }
+            for folder in folders { try? FileManager.default.removeItem(at: folder) }
+            errorMessage = "Could not cut the audio"
+            await reload()
+            return nil
+        }
+        let oldFolder = source.deletingLastPathComponent()
+        if oldFolder.deletingLastPathComponent().lastPathComponent == "MacCapture" { try? FileManager.default.removeItem(at: oldFolder) }
+        return ([recording.id] + created, cuts)
     }
 
     /// Joins pendant recordings that follow each other into one. The recordings must be next to each other in time.

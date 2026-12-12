@@ -26,7 +26,7 @@ final class UnownedPagesTests: XCTestCase {
     func testSilentPagesAreRemovedOnceSettledAndRecordingsAreKept() throws {
         let v = try makeVault()
         defer { try? FileManager.default.removeItem(at: v.vault); try? FileManager.default.removeItem(at: v.wavs) }
-        let report = try v.pipeline.exportToLibrary(wavRootURL: v.wavs)
+        let report = v.pipeline.describeForLibrary()
         XCTAssertEqual(report.exportedSessions.count, 1)
         XCTAssertEqual(report.skippedEmptySessions.count, 2)
         let skipped = Set(report.skippedEmptySessions.map(\.archiveID))

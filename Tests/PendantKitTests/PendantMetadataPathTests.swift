@@ -53,29 +53,37 @@ final class PendantMetadataPathTests: XCTestCase {
         let pipeline = try PendantVaultSessionPipeline(ledger: fixture.ledger)
 
         let before = PendantPageIndex.rawReadCount
-        let first = try pipeline.exportToLibrary(wavRootURL: fixture.exports)
+        let first = pipeline.describeForLibrary()
         XCTAssertEqual(first.exportedSessions.count, 2)
         XCTAssertGreaterThan(PendantPageIndex.rawReadCount, before, "a new vault is read")
 
         let settled = PendantPageIndex.rawReadCount
-        let second = try pipeline.exportToLibrary(wavRootURL: fixture.exports)
+        let second = pipeline.describeForLibrary()
         XCTAssertEqual(PendantPageIndex.rawReadCount, settled, "nothing is read when nothing changed")
         XCTAssertEqual(second.exportedSessions.map(\.archiveID), first.exportedSessions.map(\.archiveID))
         XCTAssertEqual(second.exportedSessions.map(\.pageOffsets), first.exportedSessions.map(\.pageOffsets))
-        XCTAssertEqual(second.exportedSessions.map(\.export.manifest), first.exportedSessions.map(\.export.manifest))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.exports.path), [], "describing the vault decodes nothing")
         _ = pipeline.pageAudioOffsets(forEncounterKey: first.exportedSessions[0].encounterKey)
         _ = pipeline.allEncounterPageOffsets()
         XCTAssertEqual(PendantPageIndex.rawReadCount, settled, "offsets come from the stored facts too")
 
-        // The pendant adds a page to the second encounter: its page is read once for the index and once for the
-        // export; the first encounter is not read at all.
+        // The pendant adds a page to the second encounter: its page is read once for the index, and the export reads
+        // the grown encounter's pages when the audio is first asked for; the first encounter is not read at all.
         let packet = try encodedPackets(count: 1)[0]
         let identity = PendantPageIdentity(deviceID: "dev", sessionID: "3", runID: "1", sequence: 3, pageIndex: 99)
         _ = try fixture.ledger.ingest(opusPage(timestamp: 1_700_000_900_080, opus: packet), for: identity)
-        let grown = try pipeline.exportToLibrary(wavRootURL: fixture.exports)
-        XCTAssertEqual(PendantPageIndex.rawReadCount - settled, 1 + 3, "the new page for the index, then the grown encounter's three usable pages for the export")
+        let grown = pipeline.describeForLibrary()
+        XCTAssertEqual(PendantPageIndex.rawReadCount - settled, 1, "only the new page is read to describe the vault")
         XCTAssertEqual(grown.exportedSessions[0].archiveID, first.exportedSessions[0].archiveID)
         XCTAssertNotEqual(grown.exportedSessions[1].archiveID, first.exportedSessions[1].archiveID)
+
+        let built = try pipeline.exportEncounter(archiveID: grown.exportedSessions[1].archiveID, wavRootURL: fixture.exports)
+        XCTAssertEqual(PendantPageIndex.rawReadCount - settled, 1 + 3, "the grown encounter's three usable pages for the export")
+        XCTAssertEqual(try pipeline.exportEncounter(archiveID: grown.exportedSessions[1].archiveID, wavRootURL: fixture.exports), built)
+        XCTAssertEqual(PendantPageIndex.rawReadCount - settled, 1 + 3, "a second ask finds the audio already made")
+        XCTAssertThrowsError(try pipeline.exportEncounter(archiveID: "pendant-nope", wavRootURL: fixture.exports)) {
+            XCTAssertEqual($0 as? DecodedSessionExporterError, .unknownSession("pendant-nope"))
+        }
     }
 
     func testAPageStampedInTheFutureKeepsItsPlaceButNotItsTime() throws {
@@ -118,11 +126,11 @@ final class PendantMetadataPathTests: XCTestCase {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.vault); try? FileManager.default.removeItem(at: fixture.exports) }
         let pipeline = try PendantVaultSessionPipeline(ledger: fixture.ledger)
-        _ = try pipeline.exportToLibrary(wavRootURL: fixture.exports)
+        _ = pipeline.describeForLibrary()
 
         let victim = PendantPageIdentity(deviceID: "dev", sessionID: "1", runID: "1", sequence: 1, pageIndex: 1)
         try Data("tampered, and of another size".utf8).write(to: try fixture.ledger.rawPageURL(for: victim))
-        let report = try pipeline.exportToLibrary(wavRootURL: fixture.exports)
+        let report = pipeline.describeForLibrary()
         XCTAssertTrue(report.failedPages.contains { if case .rawPageHashMismatch(let identity, _, _) = $0 { return identity == victim } else { return false } })
         let first = try XCTUnwrap(report.exportedSessions.first)
         XCTAssertEqual(first.pageOffsets.count, 4, "the other pages of the encounter are kept")

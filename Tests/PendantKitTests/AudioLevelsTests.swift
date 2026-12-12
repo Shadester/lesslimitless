@@ -25,12 +25,16 @@ final class AudioLevelsTests: XCTestCase {
         XCTAssertGreaterThan(levels[2], levels[0])
         XCTAssertEqual(Int(levels[1]), Int((20 * log10(8_000.0 / 32_768) + 60) / 60 * 255), accuracy: 1)
 
-        // Cached: a second call returns the stored values even if the audio file is gone.
+        // Cached: a second call returns the stored profile even if the audio file is gone, and reading only the cache works too.
         let cache = dir.appendingPathComponent("cache")
-        XCTAssertEqual(AudioLevels.cachedPerSecond(of: wav, cacheKey: "a|1", cacheDirectory: cache), levels)
+        XCTAssertNil(AudioLevels.cachedProfile(cacheKey: "a", cacheDirectory: cache))
+        let profile = try XCTUnwrap(AudioLevels.profile(of: wav, cacheKey: "a", cacheDirectory: cache))
+        XCTAssertEqual(profile.levels, levels)
+        XCTAssertEqual(profile.seconds, 2.5, accuracy: 0.001)
         try FileManager.default.removeItem(at: wav)
-        XCTAssertEqual(AudioLevels.cachedPerSecond(of: wav, cacheKey: "a|1", cacheDirectory: cache), levels)
-        XCTAssertNil(AudioLevels.cachedPerSecond(of: wav, cacheKey: "other", cacheDirectory: cache))
+        XCTAssertEqual(AudioLevels.profile(of: wav, cacheKey: "a", cacheDirectory: cache), profile)
+        XCTAssertEqual(AudioLevels.cachedProfile(cacheKey: "a", cacheDirectory: cache), profile)
+        XCTAssertNil(AudioLevels.profile(of: wav, cacheKey: "other", cacheDirectory: cache))
     }
 
     func testNotAWavGivesNil() throws {
