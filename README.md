@@ -19,27 +19,25 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 
 ## Features
 
-- 📡 **Direct pendant sync**: discovery, pairing, battery, and download of stored pages over BLE.
-- 🛡️ **Safe storage**: every raw page is hash-verified and kept before anything is parsed. The pendant is never told to delete a page until it is stored. Freeing pendant storage is opt-in.
-- 🧱 **Hardened vault**: one shared ledger per folder with an append-only journal, orphan recovery, per-page failure (one bad page costs only itself), and a recording is never replaced by a shorter one.
-- 🕒 **Time of day**: pages carry timestamps, so each transcript line shows the 24-hour time it was said (`14:32`), right across the gaps of a whole day.
-- 🗓️ **Day timeline**: one zoomable lane from your first to your last recording of the day (⌘5).
-- ✂️ **Cut the day into conversations**: split at any transcript line, merge neighbours, or let your summary provider suggest where one ends. Cuts are exact (page by page) and undoable.
-- 🌍 **Any language**: whisper detects the spoken language across the whole recording.
-- ☁️ **Online transcription (optional)**: choose **Online** in Settings to send audio to ElevenLabs Scribe instead of running whisper on your Mac. It is much faster and returns speaker labels. It stays off until you save a key and agree to the upload.
-- ⏩ **Incremental transcription**: when a recording grows, only the new audio is transcribed.
-- 🧹 **Hallucination filters**: stock subtitle credits, repeated phrases, wrong-script gibberish and long unvoiced runs are dropped.
-- 🗣️ **Speakers**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers in the **Speakers** page (⌘3) or at the top of a recording. The automatic summary waits until every speaker has a name.
-- 🔊 **Voice prints**: naming a speaker keeps their voice print on your Mac (also with online transcription: the voice is analysed on your Mac). In later recordings the same voice gets the name guessed, and you confirm it. Older recordings are learned in the background.
-- 🙈 **Hide and delete lines**: hide a line, or delete it for real. In **Select** mode, click or shift-click lines and use the right-click menu.
-- 📝 **Summaries**: title, decisions, action items (owner and a link to where it was said), open questions. Tasks you add or edit survive summarizing again. Right-click a task to add it to Reminders.
-- 📤 **Export**: copy the summary, tasks, transcript or any other part on its own, or save it as Markdown or plain text. Long recordings are summarized in parts and merged.
-- ✍️ **Write Cleanly and Translate**: Write Cleanly rewrites a transcript as readable, correct text in the recording's language, as an editable card with a Copy button. **Translate to English** adds an English version next to the original. The transcript stays as it is. They can use a different provider than the summary (Settings), because small models rewrite badly. Use Claude or a larger model for them.
-- 🗂️ **Library and search**: notes, tags, tabs per recording (Overview, Transcript, Clean text, Notes), and diacritic-insensitive full-text search. Single-click opens a recording.
-- 🗓️ **Day recap**: **Recap** in the Day view sums up that day from its conversation summaries.
-- 🎧 **Mac capture**: ScreenCaptureKit system or per-app audio plus optional microphone, as recoverable CAF segments, mixed into one file for playback and transcription. The **Record** page (⌘4) is on by default and can be hidden in Settings.
-- 🤖 **LLM-friendly CLI**: `lesslimitless` searches and edits the library as JSON, and ships with a Claude Code skill.
-- 🔌 **Summary providers**: **Apple Intelligence** (the model built into macOS: on this Mac, nothing to download, small; the default when the Mac supports it), the `claude` CLI, the `codex` CLI, or any OpenAI-compatible HTTP endpoint (text only). For a bigger model on this Mac, install [Ollama](https://ollama.com) (`brew install ollama`, `ollama pull gemma3:4b`, about 3.4 GB), pick the endpoint provider and set the model to `gemma3:4b`. Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384` so long parts are not cut off. Thinking is switched off for models on this Mac, so Qwen3.5 works too. Apple Intelligence is good enough for summaries. In tests it did Write Cleanly badly (it left the filler in), and Translate rewrites every line the same way, so pick another provider for both.
+- 📡 **Pendant sync**: pairing, battery and download over Bluetooth. Every raw page is hash-verified and kept before anything is parsed, and the pendant is never told to delete a page until it is stored. Freeing pendant storage is opt-in.
+- 🎧 **Mac capture**: system or per-app audio plus an optional microphone. The **Record** page (⌘4) is on by default and can be hidden in Settings.
+- 🗣️ **Transcription**: whisper.cpp on your Mac, in any language it detects. Growing recordings only transcribe the new audio, and junk like subtitle credits and repeated phrases is filtered out. Optionally use ElevenLabs Scribe instead (off until you add a key and agree to the upload).
+- 👥 **Speakers and voice prints**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers on the **Speakers** page (⌘3) or in a recording. Voices you named before get the name guessed, and you confirm it. The automatic summary waits until every speaker has a name.
+- 🕒 **Time of day and the Day timeline** (⌘5): every line shows the time it was said, and the day is one zoomable lane. Cut it into conversations (split, merge, or let your provider suggest), exactly and undoably. **Recap** sums up the day.
+- 📝 **Summaries**: title, decisions, action items (owner and a link to the line), open questions. Tasks you add or edit survive summarizing again, and a right-click adds one to Reminders.
+- ✍️ **Write Cleanly and Translate**: Write Cleanly rewrites a transcript as readable text in its own language. **Translate to English** adds an English version. The transcript stays as it is. Small models do both badly, so they can use another provider than the summary (Settings).
+- 🗂️ **Library and search**: notes, tags, tabs per recording (Overview, Transcript, Clean text, Notes), hide or delete lines, and diacritic-insensitive full-text search.
+- 📤 **Export**: copy any part of a recording, or save it as Markdown or plain text.
+- 🔌 **Your choice of model**: see [Summary providers](#summary-providers).
+- 🤖 **CLI**: `lesslimitless` searches and edits the library as JSON, and ships with a Claude Code skill.
+
+## Summary providers
+
+Summaries, Write Cleanly and Translate use one of these. Pick it in Settings.
+
+- **Apple Intelligence**: the model built into macOS. On this Mac, nothing to download, small. It is the default when the Mac supports it. Good enough for summaries, but it did Write Cleanly badly in tests.
+- **`claude` or `codex` CLI**: uses your subscription and sends the text to Anthropic or OpenAI.
+- **OpenAI-compatible endpoint**: text only. For a bigger model on this Mac, install [Ollama](https://ollama.com), run `brew install ollama` and `ollama pull gemma3:4b` (about 3.4 GB), pick this provider and set the model to `gemma3:4b`. Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384` so long parts are not cut off. Thinking is switched off for models on this Mac, so Qwen3.5 works too.
 
 ## How it works
 
