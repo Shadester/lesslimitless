@@ -26,7 +26,7 @@ public struct MeetingSummarizer {
     """
 
     private static let mergeNote = """
-    The input is not a transcript. It is the JSON summaries of consecutive parts of one long recording, in order. Merge them into one summary of the whole recording in the same shape: join and deduplicate decisions, action items and open questions (drop an open question a later part resolved), and write one title and one summary.
+    The input is not a transcript. It is the notes on consecutive parts of one long recording, in order. Merge them into one summary of the whole recording in the same shape: join and deduplicate decisions, action items and open questions (drop an open question a later part resolved), and write one title and one summary. Keep what matters for the recording as a whole and drop the minor points. The summary covers the whole recording in a few sentences, it is not the parts one after another.
     """
 
     /// `language` is the BCP-47-ish code whisper reported (e.g. "sv"), or nil
@@ -90,7 +90,7 @@ public struct MeetingSummarizer {
         var partials: [String] = []
         for (index, part) in parts.enumerated() {
             let completion = try await backend.completeSummary(system: system, transcript: part)
-            partials.append("Part \(index + 1) of \(parts.count):\n\(completion.text)")
+            partials.append("Part \(index + 1) of \(parts.count):\n\(Self.notes(try Self.parse(completion.text)))")
         }
         let mergeSystem = Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn, merging: true)
         // Merge in groups that fit the backend, and the merged groups again, until one call can take what is left.
@@ -104,10 +104,19 @@ public struct MeetingSummarizer {
             var next: [String] = []
             for (index, group) in groups.enumerated() {
                 let merged = try await backend.completeSummary(system: mergeSystem, transcript: group.joined(separator: "\n\n"))
-                next.append("Part \(index + 1) of \(groups.count):\n\(merged.text)")
+                next.append("Part \(index + 1) of \(groups.count):\n\(Self.notes(try Self.parse(merged.text)))")
             }
             partials = next
         }
+    }
+
+    /// A part's summary as plain notes for the merge step. Small models merge prose better than JSON, and it is shorter.
+    static func notes(_ summary: RecordingSummary) -> String {
+        func list(_ heading: String, _ items: [String]) -> String { items.isEmpty ? "" : "\n\(heading):\n" + items.map { "- \($0)" }.joined(separator: "\n") }
+        let actions = summary.actionItems.map { item in
+            [item.text, item.owner.map { "owner: \($0)" }, item.at.map { "at \($0)" }].compactMap { $0 }.joined(separator: ", ")
+        }
+        return "Summary: \(summary.summary)" + list("Decisions", summary.decisions) + list("Action items", actions) + list("Open questions", summary.openQuestions)
     }
 
     /// A reply that is JSON-looking but unreadable is an error, not a summary: saving it would show the raw JSON as the text.

@@ -71,8 +71,8 @@ extension MeetingSummarizerTests {
         let transcript = Array(repeating: line, count: 90).joined(separator: "\n") // 90k characters: three parts
         _ = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript)
         XCTAssertEqual(backend.systems.count, 4, "three parts and one merge")
-        XCTAssertTrue(backend.systems.last?.contains("JSON summaries of consecutive parts") ?? false)
-        XCTAssertFalse(backend.systems.first?.contains("JSON summaries of consecutive parts") ?? true)
+        XCTAssertTrue(backend.systems.last?.contains("notes on consecutive parts") ?? false)
+        XCTAssertFalse(backend.systems.first?.contains("notes on consecutive parts") ?? true)
     }
 }
 
