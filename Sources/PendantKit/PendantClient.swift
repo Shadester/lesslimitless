@@ -45,6 +45,9 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Pages received since the current sync began, and how many of them were not already stored.
     @Published public private(set) var syncPagesReceived = 0
     @Published public private(set) var syncPagesNew = 0
+    /// Pages the pendant sent flagged as unreadable (no data, error code set) during this sync. They are skipped,
+    /// not counted as failures, so they do not stop the pendant from being freed up to the last stored page.
+    @Published public private(set) var syncPagesFlagged = 0
     /// How many pages the last `freeSyncedPages` told the pendant to delete, and when.
     /// Why the last `freeSyncedPages` freed nothing, if it did not.
     @Published public private(set) var lastFreeSkipReason: String?
@@ -218,6 +221,7 @@ public final class PendantClient: NSObject, ObservableObject {
         ackTracker = StoredPageAckTracker()
         syncPagesReceived = 0
         syncPagesNew = 0
+        syncPagesFlagged = 0
         syncGate = PendantSyncGate()
         let started = Date()
         requestDeviceStatus()
@@ -227,7 +231,7 @@ public final class PendantClient: NSObject, ObservableObject {
         // held at the start has arrived, or after a hard time limit. Pages written meanwhile stay in the
         // vault and are imported by the next sync.
         while state == .ready, !Task.isCancelled {
-            if let done = syncGate.finish(pagesReceived: syncPagesReceived, elapsed: Date().timeIntervalSince(started), isIdle: isSyncIdle) {
+            if let done = syncGate.finish(pagesReceived: syncPagesReceived + syncPagesFlagged, elapsed: Date().timeIntervalSince(started), isIdle: isSyncIdle) {
                 if done == .timedOut { lastEvent = "Stopped reading after a long time; the rest will come with the next sync" }
                 break
             }
@@ -606,6 +610,13 @@ extension PendantClient: CBPeripheralDelegate {
                     } else {
                         self.lastEvent = "Received pendant data"
                     }
+                } catch PendantPageIngestorError.deviceReportedPageError {
+                    // The pendant itself says it cannot read this page and sent none of its data, so there is
+                    // nothing to store. It is not a failure of ours (the ingestor logs it), and it must not stop
+                    // the pendant from being freed, or a bad block would keep the flash full for ever.
+                    self.restartIdleDetection()
+                    self.syncPagesFlagged += 1
+                    self.lastEvent = "Skipped a page the pendant could not read"
                 } catch {
                     // Several unrelated failures land here (a page the pendant flagged as bad,
                     // a missing field, a disk error); say which, and how many, instead of

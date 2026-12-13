@@ -519,7 +519,7 @@ struct PendantView: View {
                             // The pendant's used-page count is the best total available; it may
                             // not match pages received exactly, so the bar is capped at full.
                             if let used = client.deviceStatus?.usedPages, used > 0 {
-                                ProgressView(value: Double(min(client.syncPagesReceived, used)), total: Double(used))
+                                ProgressView(value: Double(min(client.syncPagesReceived + client.syncPagesFlagged, used)), total: Double(used))
                                     .frame(maxWidth: 320)
                             } else {
                                 ProgressView().controlSize(.small)

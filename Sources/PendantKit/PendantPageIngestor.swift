@@ -17,8 +17,10 @@ public enum PendantPageIngestorError: Error, Equatable, Sendable {
 public actor PendantPageIngestor {
     private let ledger: PendantPageLedger
     private let parser: FlashPageParser
+    private let errorLogURL: URL
 
     public init(rootURL: URL, parser: FlashPageParser? = nil) throws {
+        self.errorLogURL = rootURL.appendingPathComponent("device-page-errors.log")
         self.ledger = try PendantPageLedger.shared(rootURL: rootURL)
         self.parser = try parser ?? FlashPageParser()
     }
@@ -27,6 +29,7 @@ public actor PendantPageIngestor {
         guard let buffer = try PendantStorageBufferParser.decode(from: pendantAllMessage) else { return nil }
         let identity = try makeIdentity(buffer, deviceID: deviceID)
         guard let flashPage = buffer.flashPage else {
+            logDeviceError(identity, code: buffer.pageError ?? 0, at: receivedAt)
             throw PendantPageIngestorError.deviceReportedPageError(buffer.pageError ?? 0)
         }
         let result = try ledger.ingest(flashPage, for: identity, receivedAt: receivedAt)
@@ -41,6 +44,19 @@ public actor PendantPageIngestor {
             // The immutable raw page remains available for a future decoder.
             try? ledger.markFailed(identity, reason: "Flash page parser rejected data")
             return PendantPageIngestion(result: result, storageBuffer: buffer, summary: nil)
+        }
+    }
+
+    /// One line per page the pendant flagged as unreadable, so the pattern (which indices, how many) can be seen
+    /// before deciding how a sync should treat them. Diagnostic only; a failure to write it is ignored.
+    private func logDeviceError(_ identity: PendantPageIdentity, code: UInt64, at date: Date) {
+        let line = Data("\(date.formatted(.iso8601)) index=\(identity.pageIndex) sequence=\(identity.sequence) session=\(identity.sessionID) run=\(identity.runID) error=\(code)\n".utf8)
+        if let handle = try? FileHandle(forWritingTo: errorLogURL) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: line)
+        } else {
+            try? line.write(to: errorLogURL)
         }
     }
 
