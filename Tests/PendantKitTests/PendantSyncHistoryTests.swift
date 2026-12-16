@@ -1,0 +1,54 @@
+import XCTest
+@testable import PendantKit
+
+final class PendantSyncHistoryTests: XCTestCase {
+    func testOnlyFreshSameCapacityStatusAfterWriteCanShowReduction() {
+        var check = PendantStorageCheck(requestedThrough: 99, requestedCount: 50, usedBefore: 50)
+        check.observe((12, 100, 0), after: 11, capacity: 100)
+        XCTAssertNil(check.reduction)
+        check.writeCompleted = true
+        check.observe((10, 100, 0), after: 11, capacity: 100)
+        check.observe((12, 200, 0), after: 11, capacity: 100)
+        XCTAssertNil(check.usedAfter)
+        check.observe((13, 100, 51), after: 11, capacity: 100)
+        XCTAssertNil(check.reduction)
+        check.observe((14, 100, 4), after: 11, capacity: 100)
+        XCTAssertEqual(check.reduction, 46)
+        check.usedBefore = nil
+        XCTAssertNil(check.reduction)
+    }
+
+    func testPriorRangesSurviveRestartWithoutCountingHolesOrOtherPendants() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = PendantSyncHistory(root: root)
+        let device = UUID()
+        var prior = PendantSyncReport(device: device, started: Date())
+        prior.unreadableIndices = IndexSet(20250...21539)
+        prior.readableIndices = IndexSet(21544...23517)
+        prior.readableIndices.remove(23000)
+        _ = try await history.append(prior)
+        var other = PendantSyncReport(device: UUID(), started: Date())
+        other.readableIndices = IndexSet(23000...24000)
+        _ = try await history.append(other)
+        var batch = PendantSyncReport(device: device, started: Date())
+        batch.unreadableIndices = IndexSet(20250...22994)
+        batch.readableIndices = IndexSet(22995...23540)
+        let saved = try await PendantSyncHistory(root: root).append(batch)
+        XCTAssertEqual(saved.previouslyRead.count, 522)
+        XCTAssertFalse(saved.previouslyRead.contains(23000))
+        XCTAssertEqual(saved.previouslyFlagged.count, 1290)
+        XCTAssertEqual(saved.flaggedAfterRead.count, 1451)
+    }
+
+    func testTenSecondWindowsSeparateFlaggedPagesFromReadTiming() {
+        var report = PendantSyncReport(device: UUID(), started: Date())
+        report.note(index: 1, elapsed: 0, ingestDelay: nil)
+        report.note(index: 2, elapsed: 9.99, ingestDelay: 0.002)
+        report.note(index: 3, elapsed: 10, ingestDelay: 0.005)
+        XCTAssertEqual(report.windows.map(\.readable), [1, 1])
+        XCTAssertEqual(report.windows.map(\.flagged), [1, 0])
+        XCTAssertEqual(report.windows.map(\.ingestMilliseconds), [2, 5])
+    }
+}

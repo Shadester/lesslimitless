@@ -33,6 +33,22 @@ final class PendantDeviceStatusTests: XCTestCase {
         XCTAssertEqual(status.recording, .listening)
     }
 
+    func testStoredRangeRequiresBothBoundsAndExactUsage() throws {
+        let usage = varint(4, 2843) + varint(5, 4000)
+        func range(_ bounds: Data) -> ClosedRange<Int>? {
+            PendantDeviceStatusParser.decode(from: message(storage: bounds + usage))?.storedRange
+        }
+        let first = varint(1, 25109)
+        let last = varint(2, 26265)
+        XCTAssertEqual(range(first + last), 25109...26265)
+        XCTAssertNil(range(first))
+        XCTAssertNil(range(last))
+        XCTAssertNil(range(first + varint(2, 26266)))
+        XCTAssertNil(range(first + varint(2, 5)))
+        XCTAssertNil(range(first + first + last))
+        XCTAssertNil(range(first + varint(2, UInt64.max)))
+    }
+
     func testAbsentFreePagesMeansFullButAbsentTotalMeansUnknown() throws {
         // protobuf3 leaves zero off the wire: no free-page field, with a known total, is a full pendant.
         let full = try XCTUnwrap(PendantDeviceStatusParser.decode(from: message(storage: varint(5, 4_000))))

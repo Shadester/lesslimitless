@@ -60,6 +60,23 @@ public actor PendantPageIngestor {
         }
     }
 
+    /// Verify the bytes again off the UI thread. A page may have been deleted,
+    /// replaced or marked bad since the live notification was processed.
+    func verifyLivePages(_ records: [PendantPageRecord]) -> Bool {
+        guard !records.isEmpty else { return false }
+        for record in records {
+            guard !Task.isCancelled, record.state != .failed,
+                  let url = try? ledger.rawPageURL(for: record.identity),
+                  let bytes = try? Data(contentsOf: url),
+                  PendantPageLedger.sha256Hex(bytes) == record.rawPageHash else { return false }
+        }
+        return ledger.stillStored(records)
+    }
+
+    nonisolated func stillStored(_ records: [PendantPageRecord]) -> Bool {
+        ledger.stillStored(records)
+    }
+
     public func recordCount() -> Int { ledger.recordCount }
 
     /// Makes the pages stored so far durable (see `PendantPageLedger.flush`).

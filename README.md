@@ -108,6 +108,14 @@ Signing, notarizing, releases and the project layout are in [CLAUDE.md](CLAUDE.m
 5. Name the speakers on the **Speakers** page (⌘3) or in the Transcript tab. Voices you named before are named for you, and you confirm them. The automatic summary waits until every speaker has a name, and you can also press **Summarize** yourself. Turn **Wait until speakers have names** off in Settings to summarize at once. **Write Cleanly** and **Translate** are on request.
 6. In **Settings**, choose a summary provider (and another one for Write Cleanly and Translate if you like), turn automatic summaries on or off, show or hide the Record page, and choose whether to free pendant storage after a sync.
 
+## Sync history
+
+When the pendant has streamed its entire backlog to this Mac during the current connection, Sync can skip the download. The app checks the pendant’s reported first and last page and page count, then reads and hashes each local file again. If the reported range includes one extra page at the end, the app can free the verified pages first and download what remains. The last page stays on the pendant until a later sync. A gap, reconnect, missing file or ambiguous status triggers a normal download. The same optional cleanup setting applies either way.
+
+After a sync, the Pendant view shows transfer speed, local storage delay and repeated page indices. A repeated index can contain different data. Only a matching page identity and hash count as a duplicate. With cleanup enabled, the app checks how many pages the pendant reports in use after the write. This is a net change because recording can continue during cleanup.
+
+The last 100 sync reports are stored locally in `~/Library/Application Support/LessLimitless/RawPageVault/sync-history.json`. They include page ranges, ten-second transfer windows and cleanup results, without audio or transcript text.
+
 ## Updates
 
 The app updates itself with [Sparkle](https://sparkle-project.org). It reads `appcast.xml` from the latest GitHub Release. The app asks once whether to check automatically, then checks about once a day. Use **Check for Updates…** in the app menu to check now. Version 0.1.0 cannot update itself, so install the next version by hand.

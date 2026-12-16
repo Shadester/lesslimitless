@@ -14,11 +14,24 @@ public struct PendantDeviceStatus: Equatable, Sendable {
     public let totalPages: Int?
     public let freePages: Int?
     public let recording: Recording?
+    public let oldestFlashPage: Int?
+    public let newestFlashPage: Int?
 
-    public init(totalPages: Int? = nil, freePages: Int? = nil, recording: Recording? = nil) {
+    /// A complete range requires both endpoints and an exact inclusive count.
+    var storedRange: ClosedRange<Int>? {
+        guard let oldestFlashPage, let newestFlashPage, oldestFlashPage >= 0,
+              newestFlashPage <= Int(Int32.max), oldestFlashPage <= newestFlashPage,
+              newestFlashPage - oldestFlashPage + 1 == usedPages else { return nil }
+        return oldestFlashPage...newestFlashPage
+    }
+
+    public init(totalPages: Int? = nil, freePages: Int? = nil, recording: Recording? = nil,
+                oldestFlashPage: Int? = nil, newestFlashPage: Int? = nil) {
         self.totalPages = totalPages
         self.freePages = freePages
         self.recording = recording
+        self.oldestFlashPage = oldestFlashPage
+        self.newestFlashPage = newestFlashPage
     }
 
     public var usedPages: Int? {
@@ -47,7 +60,7 @@ public enum PendantDeviceStatusParser {
 
     private static func decodeStatus(_ data: Data, limit: Int) throws -> PendantDeviceStatus {
         var reader = ProtobufReader(data)
-        var storage: (total: Int?, free: Int)?
+        var storage: (total: Int?, free: Int, oldest: Int?, newest: Int?)?
         var recording: PendantDeviceStatus.Recording?
         while !reader.isAtEnd {
             let key = try reader.readVarint()
@@ -58,26 +71,38 @@ public enum PendantDeviceStatusParser {
             default: try reader.skip(wireType: wireType, maximumLength: limit)
             }
         }
-        return PendantDeviceStatus(totalPages: storage?.total, freePages: storage.map(\.free), recording: recording)
+        return PendantDeviceStatus(totalPages: storage?.total, freePages: storage.map(\.free), recording: recording,
+                                   oldestFlashPage: storage?.oldest, newestFlashPage: storage?.newest)
     }
 
     /// protobuf3 leaves zero off the wire: an absent free-page count means 0 (full), but an
     /// absent total means the pendant did not say, so nothing is reported.
-    private static func decodeStorage(_ data: Data, limit: Int) throws -> (total: Int?, free: Int) {
+    private static func decodeStorage(_ data: Data, limit: Int) throws -> (total: Int?, free: Int, oldest: Int?, newest: Int?)? {
         var reader = ProtobufReader(data)
-        var free: UInt64 = 0
+        var free: UInt64?
         var total: UInt64?
+        var oldest, newest: Int?
         while !reader.isAtEnd {
             let key = try reader.readVarint()
             let wireType = UInt8(key & 7)
             switch (key >> 3, wireType) {
-            case (4, 0): free = try reader.readVarint()
-            case (5, 0): total = try reader.readVarint()
+            case (1, 0):
+                guard oldest == nil, let value = Int32(exactly: try reader.readVarint()) else { return nil }
+                oldest = Int(value)
+            case (2, 0):
+                guard newest == nil, let value = Int32(exactly: try reader.readVarint()) else { return nil }
+                newest = Int(value)
+            case (4, 0):
+                guard free == nil else { return nil }
+                free = try reader.readVarint()
+            case (5, 0):
+                guard total == nil else { return nil }
+                total = try reader.readVarint()
             default: try reader.skip(wireType: wireType, maximumLength: limit)
             }
         }
-        guard let total, total > 0, total <= UInt64(Int32.max), free <= UInt64(Int32.max) else { return (nil, 0) }
-        return (Int(total), Int(free))
+        guard let total, total > 0, total <= UInt64(Int32.max), (free ?? 0) <= total else { return nil }
+        return (Int(total), Int(free ?? 0), oldest, newest)
     }
 
     private static func decodeRecording(_ data: Data, limit: Int) throws -> PendantDeviceStatus.Recording? {

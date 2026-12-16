@@ -19,40 +19,29 @@ final class PendantSyncCoordinator: ObservableObject {
         guard phase == nil, client.state == .ready, !library.isCuttingConversations else { return }
         statusText = nil
         phase = .reading
-        await client.readStoredPagesUntilIdle()
-        var freeNote = ""
-        if settings.freePendantStorageAfterSync {
-            let freed = client.freeSyncedPages()
-            freeNote = freed > 0 ? " Freed \(freed) pages on the pendant." : " Nothing freed on the pendant: \(client.lastFreeSkipReason ?? "unknown reason")."
-        }
-        await importToLibrary(client: client, library: library, settings: settings, includePageCounts: true, automatic: automatic, note: freeNote)
+        let details = await client.syncStoredPages { settings.freePendantStorageAfterSync }
+        await importToLibrary(client: client, library: library, settings: settings, automatic: automatic, note: " " + details)
     }
 
     /// Decode the vault's pages into the library without reading from the pendant first.
     func importOnly(client: PendantClient, library: LibraryController, settings: AppSettingsController) async {
         guard phase == nil else { return }
-        await importToLibrary(client: client, library: library, settings: settings, includePageCounts: false, automatic: false, note: "")
+        await importToLibrary(client: client, library: library, settings: settings, automatic: false, note: "")
     }
 
     private func importToLibrary(
         client: PendantClient, library: LibraryController, settings: AppSettingsController,
-        includePageCounts: Bool, automatic: Bool, note: String
+        automatic: Bool, note: String
     ) async {
         phase = .importing
         defer { Task { await client.refreshStoredPageCount() } }
         let imported = await library.syncPendant(deviceName: client.connectedName ?? "Pendant", encounterGapMilliseconds: settings.encounterGapMilliseconds)
         if let error = library.errorMessage {
-            statusText = error
+            statusText = error + note
         } else {
             let result = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
-            let pages = includePageCounts && client.syncPagesReceived > 0 ? " Read \(client.syncPagesReceived) pages (\(client.syncPagesNew) new)." : ""
-            let timing: String
-            if includePageCounts, let rate = client.transferRate, let delay = client.averageIngestMilliseconds {
-                timing = String(format: " %.1f pages/s, %.1f ms average from receipt to storage.", rate, delay)
-            } else { timing = "" }
-            let skipped = client.syncPagesFlagged > 0 ? " Skipped \(client.syncPagesFlagged) pages the pendant could not read." : ""
             let removed = library.removedUnusedPages > 0 ? " Removed \(library.removedUnusedPages) unused pages." : ""
-            statusText = result + pages + timing + skipped + note + removed
+            statusText = result + note + removed
         }
         phase = nil
         if automatic, imported > 0, !NSApplication.shared.isActive {

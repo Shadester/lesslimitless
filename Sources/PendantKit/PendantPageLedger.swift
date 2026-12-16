@@ -143,7 +143,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// copy, so two of them on one folder overwrite each other: a page the pendant client had just stored could vanish
     /// when a deletion saved an older copy, and a deleted page could come back. Tests may still build their own.
     public static func shared(rootURL: URL) throws -> PendantPageLedger {
-        let key = rootURL.standardizedFileURL
+        let key = URL(fileURLWithPath: rootURL.standardizedFileURL.path, isDirectory: true)
         sharedLock.lock(); defer { sharedLock.unlock() }
         if let existing = sharedLedgers[key] { return existing }
         let ledger = try PendantPageLedger(rootURL: key)
@@ -172,6 +172,14 @@ public final class PendantPageLedger: @unchecked Sendable {
         let handle = try FileHandle(forWritingTo: journalURL)
         defer { try? handle.close() }
         try handle.synchronize()
+    }
+
+    func stillStored(_ records: [PendantPageRecord]) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return records.allSatisfy { record in
+            guard let current = recordsByIdentity[record.identity] else { return false }
+            return current.state != .failed && current.rawPageHash == record.rawPageHash
+        }
     }
 
     public func record(for identity: PendantPageIdentity) -> PendantPageRecord? {

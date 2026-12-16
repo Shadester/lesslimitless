@@ -49,10 +49,14 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Pages the pendant sent flagged as unreadable (no data, error code set) during this sync. They are skipped,
     /// not counted as failures, so they do not stop the pendant from being freed up to the last stored page.
     public private(set) var syncPagesFlagged = 0
-    /// How many pages the last `freeSyncedPages` told the pendant to delete, and when.
-    /// Why the last `freeSyncedPages` freed nothing, if it did not.
-    @Published public private(set) var lastFreeSkipReason: String?
-    @Published public private(set) var lastFreed: (count: Int, at: Date)?
+    @Published public private(set) var lastCleanup: String?
+    private var history: PendantSyncHistory?
+    private var syncing = false
+    private var livePages = LivePageWindow()
+    @Published public private(set) var checkingLivePages = false
+    private var report: PendantSyncReport?
+    private var syncStarted = 0.0
+    private var storageSample: (time: Double, total: Int, used: Int)?
     @Published public private(set) var pageVaultError: String?
     private var pageStoreFailureCount = 0
     private var ackTracker = StoredPageAckTracker()
@@ -70,8 +74,6 @@ public final class PendantClient: NSObject, ObservableObject {
     private let bluetoothQueue = DispatchQueue(label: "app.lesslimitless.bluetooth", qos: .userInitiated)
     private var transfer = PendantTransferMetrics()
     private var lastProgress = -Double.infinity
-    public var transferRate: Double? { transfer.pagesPerSecond }
-    public var averageIngestMilliseconds: Double? { transfer.averageIngestMilliseconds }
     private var central: CBCentralManager?
     private var discovered: [UUID: CBPeripheral] = [:]
     private var connectedPeripheral: CBPeripheral?
@@ -199,6 +201,7 @@ public final class PendantClient: NSObject, ObservableObject {
                 .appendingPathComponent("RawPageVault", isDirectory: true)
             let ingestor = try PendantPageIngestor(rootURL: root)
             pageIngestor = ingestor
+            history = PendantSyncHistory(root: root)
             Task { [weak self] in
                 let count = await ingestor.recordCount()
                 guard let self, self.pageIngestor === ingestor else { return }
@@ -222,11 +225,16 @@ public final class PendantClient: NSObject, ObservableObject {
         send(.downloadFlashPages(batch: true, realTime: false))
     }
 
-    /// Requests the stored pages and returns once the stream goes quiet or the
-    /// connection drops. The pendant sends no "done" signal, so this is idle
-    /// detection: ponytail: a pendant slower than `idleThreshold` to start streaming
-    /// returns early; syncing again picks up the rest.
-    public func readStoredPagesUntilIdle() async {
+    /// Snapshot the batch before optional cleanup, so pages recorded while waiting for
+    /// status cannot change its counts or extend the request to free storage.
+    public func syncStoredPages(freeAfterSync: @MainActor () -> Bool) async -> String {
+        guard state == .ready, let device = connectedPeripheral?.identifier, let source = dataCharacteristic,
+              !syncing else { return "Pendant unavailable or already syncing." }
+        syncing = true
+        defer { syncing = false }
+        let started = Date()
+        let startTime = ProcessInfo.processInfo.systemUptime
+        lastCleanup = nil
         ackTracker = StoredPageAckTracker()
         syncPagesReceived = 0
         syncPagesNew = 0
@@ -236,20 +244,94 @@ public final class PendantClient: NSObject, ObservableObject {
         syncGate = PendantSyncGate()
         objectWillChange.send()
         defer { objectWillChange.send() }
-        let started = Date()
-        requestDeviceStatus()
-        requestStoredPages()
-        restartIdleDetection()
-        // A listening pendant keeps sending, so quiet alone may never come: also stop once everything it
-        // held at the start has arrived, or after a hard time limit. Pages written meanwhile stay in the
-        // vault and are imported by the next sync.
-        while state == .ready, !Task.isCancelled {
-            if let done = syncGate.finish(pagesReceived: syncPagesReceived + syncPagesFlagged, elapsed: Date().timeIntervalSince(started), isIdle: isSyncIdle) {
-                if done == .timedOut { lastEvent = "Stopped reading after a long time; the rest will come with the next sync" }
-                break
-            }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+        var result = PendantSyncReport(device: device, started: started)
+        let plan = await verifiedLivePlan(device: device, source: source, since: startTime, cleanupEnabled: freeAfterSync)
+        guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
+            return "Sync interrupted."
         }
+        if let plan {
+            syncStarted = startTime
+            result.verifiedLivePages = plan.verified.count
+            result.outstandingPage = plan.outstanding
+            result.finish = "verifiedLive"
+            result.target = plan.verified.count
+            result.oldestFlashPage = plan.verified.lowerBound
+            result.newestFlashPage = plan.outstanding ?? plan.verified.upperBound
+            ackTracker = plan.acknowledgement
+            if freeAfterSync() {
+                livePages.reset()
+                result.storage = await checkCleanup(source: source)
+                if dataCharacteristic === source { lastCleanup = result.storage.message }
+            }
+        }
+        // Batch mode cannot seek. After acknowledging a verified prefix, read
+        // whatever remains, even if cleanup was not confirmed. Never ACK twice.
+        if (plan == nil || plan?.outstanding != nil), state == .ready,
+           dataCharacteristic === source, !Task.isCancelled {
+            if plan == nil { livePages.reset() }
+            result.finish = "disconnected"
+            syncStarted = ProcessInfo.processInfo.systemUptime
+            report = result
+            requestDeviceStatus()
+            requestStoredPages()
+            restartIdleDetection()
+            // A listening pendant keeps sending, so quiet alone may never come: also stop once everything it
+            // held at the start has arrived, or after a hard time limit. Pages written meanwhile stay in the
+            // vault and are imported by the next sync.
+            while state == .ready, dataCharacteristic === source, !Task.isCancelled {
+                if let done = syncGate.finish(pagesReceived: syncPagesReceived + syncPagesFlagged, elapsed: ProcessInfo.processInfo.systemUptime - syncStarted, isIdle: isSyncIdle) {
+                    report?.finish = String(describing: done)
+                    if done == .timedOut { lastEvent = "Stopped reading after a long time; the rest will come with the next sync" }
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard let batch = report else { return "Sync interrupted." }
+            report = nil
+            result = batch
+            if plan == nil { result.target = syncGate.targetPages }
+        }
+        if Task.isCancelled { result.finish = "cancelled" }
+        result.duration = ProcessInfo.processInfo.systemUptime - startTime
+        result.received = syncPagesReceived
+        result.newlyStored = syncPagesNew
+        result.flagged = syncPagesFlagged
+        result.pagesPerSecond = transfer.pagesPerSecond
+        result.averageIngestMilliseconds = transfer.averageIngestMilliseconds
+        if plan == nil, freeAfterSync() {
+            livePages.reset()
+            result.storage = await checkCleanup(source: source)
+            if dataCharacteristic === source { lastCleanup = result.storage.message }
+        }
+        guard let history else { return result.summary + " Sync history unavailable." }
+        do { return try await history.append(result).summary }
+        catch { return result.summary + " Could not save sync history." }
+    }
+
+    /// A status from before this sync, even if its count matches, cannot establish
+    /// which flash pages the pendant still holds. On any uncertainty use batch mode.
+    private func verifiedLivePlan(device: UUID, source: CBCharacteristic, since start: Double,
+                                  cleanupEnabled: @MainActor () -> Bool) async -> LivePagePlan? {
+        guard !livePages.records.isEmpty, let pageIngestor else { return nil }
+        checkingLivePages = true
+        defer { checkingLivePages = false }
+        guard send(.getDeviceStatus) else { return nil }
+        while (storageSample?.time ?? 0) <= start {
+            guard !Task.isCancelled, dataCharacteristic === source, state == .ready,
+                  ProcessInfo.processInfo.systemUptime - start < 2 else { return nil }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        guard let status = deviceStatus,
+              let plan = livePages.plan(status: status, device: device.uuidString, cleanupEnabled: cleanupEnabled()) else { return nil }
+        let generation = livePages.generation
+        let records = livePages.records
+        guard await pageIngestor.verifyLivePages(records),
+              state == .ready, dataCharacteristic === source, !Task.isCancelled,
+              livePages.generation == generation, let fresh = deviceStatus,
+              fresh.totalPages == status.totalPages,
+              livePages.plan(status: fresh, device: device.uuidString, cleanupEnabled: cleanupEnabled()) == plan,
+              pageIngestor.stillStored(records) else { return nil }
+        return plan
     }
 
     /// Re-reads how many pages the vault holds, e.g. after a recording and its pages were deleted.
@@ -261,39 +343,58 @@ public final class PendantClient: NSObject, ObservableObject {
         }
     }
 
-    /// Tells the pendant to free the flash pages this download stored in the vault, up
-    /// to the last page of an unbroken ascending run (see `StoredPageAckTracker`).
-    /// Pages after a failure, or everything if pages arrived out of order, stay on the
-    /// pendant for the next sync. Returns the number of pages freed.
-    @discardableResult
-    public func freeSyncedPages() -> Int {
-        guard let index = ackTracker.ackIndex, index <= UInt64(UInt32.max), ackTracker.storedCount > 0 else {
-            lastFreeSkipReason = ackTracker.blockReason ?? (ackTracker.storedCount == 0 ? "no pages were received" : "no usable page index")
-            lastEvent = "Nothing was safe to free on the pendant: \(lastFreeSkipReason ?? "")"
-            return 0
+    private func checkCleanup(source: CBCharacteristic) async -> PendantStorageCheck {
+        var check = PendantStorageCheck()
+        guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
+            check.skippedReason = "sync interrupted"
+            return check
         }
-        // The pages are on disk; make the list that names them durable too before the pendant forgets them.
-        do { try pageIngestor?.flush() } catch {
-            lastFreeSkipReason = "the list of stored pages could not be saved"
-            lastEvent = "Could not save the list of stored pages, so nothing was freed on the pendant"
-            return 0
+        guard let index = ackTracker.ackIndex, let upper = UInt32(exactly: index), ackTracker.storedCount > 0 else {
+            check.skippedReason = ackTracker.blockReason ?? "no eligible pages"
+            return check
         }
-        let count = ackTracker.storedCount
-        lastFreeSkipReason = nil
-        send(.deleteFlashPages(olderThanOrEqualToIndex: UInt32(index)))
-        requestDeviceStatus()   // so the storage line shows the result
+        do {
+            guard let pageIngestor else { check.skippedReason = "vault unavailable"; return check }
+            try pageIngestor.flush()
+        } catch {
+            check.skippedReason = "could not save the list of stored pages"
+            return check
+        }
+        let before = storageSample.flatMap { $0.time >= syncStarted ? $0 : nil }
+        check.usedBefore = before?.used
+        check.requestedThrough = upper
+        check.requestedCount = ackTracker.storedCount
         ackTracker = StoredPageAckTracker()
-        lastEvent = "Freed \(count) synced page(s) on the pendant"
-        lastFreed = (count, Date())
-        return count
+        guard send(.deleteFlashPages(olderThanOrEqualToIndex: upper)) else { return check }
+
+        // Wait for all outstanding writes, including the last fragment of the delete.
+        // A BLE write response alone says nothing about the actual flash contents.
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        var requestedAt: Double?
+        while state == .ready, dataCharacteristic === source, !Task.isCancelled,
+              ProcessInfo.processInfo.systemUptime < deadline {
+            if let requestedAt {
+                if let sample = storageSample {
+                    check.observe(sample, after: requestedAt, capacity: before?.total)
+                    if let drop = check.reduction, drop >= check.requestedCount { break }
+                }
+            } else if !writeInFlight && outboundQueue.isEmpty {
+                check.writeCompleted = true
+                requestedAt = ProcessInfo.processInfo.systemUptime
+                requestDeviceStatus()
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return check
     }
 
-    private func send(_ command: PendantCommand) {
+    @discardableResult
+    private func send(_ command: PendantCommand) -> Bool {
         guard state == .ready,
               let peripheral = connectedPeripheral,
               controlCharacteristic != nil else {
             lastEvent = "Pendant is not ready"
-            return
+            return false
         }
         let index = nextMessageIndex()
         let payload = PendantWire.encodeApplicationCommand(command, requestID: index &+ 1)
@@ -306,8 +407,10 @@ public final class PendantClient: NSObject, ObservableObject {
             outboundQueue.append(contentsOf: fragments)
             writeNextFragmentIfPossible()
             lastEvent = "Queued \(String(describing: command))"
+            return true
         } catch {
             lastEvent = "Could not encode command: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -386,6 +489,9 @@ public final class PendantClient: NSObject, ObservableObject {
     private func clearConnection() {
         connectedPeripheral = nil
         deviceStatus = nil
+        storageSample = nil
+        livePages.reset()
+        lastCleanup = nil
         controlCharacteristic = nil
         dataCharacteristic = nil
         batteryCharacteristic = nil
@@ -620,7 +726,16 @@ extension PendantClient: CBPeripheralDelegate {
             guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
             if let status = PendantDeviceStatusParser.decode(from: payload) {
                 if self.deviceStatus != status { self.deviceStatus = status }
-                self.syncGate.noteStatus(usedPages: status.usedPages)
+                if let used = status.usedPages, let total = status.totalPages {
+                    self.storageSample = (received, total, used)
+                    if self.report != nil, received >= self.syncStarted {
+                        if self.syncGate.targetPages == nil, self.report?.outstandingPage == nil {
+                            self.report?.oldestFlashPage = status.oldestFlashPage
+                            self.report?.newestFlashPage = status.newestFlashPage
+                        }
+                        self.syncGate.noteStatus(usedPages: used)
+                    }
+                }
             }
             do {
                 if let ingestor = self.pageIngestor,
@@ -628,10 +743,28 @@ extension PendantClient: CBPeripheralDelegate {
                     guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
                     // Only a page counts as the pendant still sending; status messages arrive all the time.
                     self.restartIdleDetection()
-                    self.transfer.record(received: received, stored: ProcessInfo.processInfo.systemUptime)
                     if case .stored = ingestion.result { self.storedPageCount += 1 }
+                    if self.report == nil || self.report?.outstandingPage != nil {
+                        if ingestion.summary != nil {
+                            switch ingestion.result {
+                            case .stored(let record), .duplicate(let record): self.livePages.append(record)
+                            }
+                        } else {
+                            self.livePages.reset()
+                        }
+                    }
+                    guard self.report != nil, received >= self.syncStarted else {
+                        self.publishProgress(payload.count, "Stored pendant page locally")
+                        self.onPayload?(payload)
+                        return
+                    }
+                    let stored = ProcessInfo.processInfo.systemUptime
+                    self.transfer.record(received: received, stored: stored)
+                    self.report?.note(index: ingestion.storageBuffer.pageIndex ?? 0, elapsed: received - self.syncStarted, ingestDelay: stored - received)
                     // protobuf3 leaves a 0 off the wire, so the pendant's very first page has no index field; the ingestor reads it as 0 too.
-                    self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0)
+                    if self.report?.outstandingPage == nil {
+                        self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0)
+                    }
                     self.syncPagesReceived += 1
                     if case .stored = ingestion.result { self.syncPagesNew += 1 }
                     self.publishProgress(payload.count, ingestion.summary == nil
@@ -642,18 +775,26 @@ extension PendantClient: CBPeripheralDelegate {
                 }
             } catch PendantPageIngestorError.deviceReportedPageError {
                 guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
+                self.livePages.reset()
                 // The pendant itself says it cannot read this page and sent none of its data, so there is
                 // nothing to store. It is not a failure of ours (the ingestor logs it), and it must not stop
                 // the pendant from being freed, or a bad block would keep the flash full for ever.
                 self.restartIdleDetection()
-                self.syncPagesFlagged += 1
+                if self.report != nil, received >= self.syncStarted {
+                    self.syncPagesFlagged += 1
+                    if let buffer = try? PendantStorageBufferParser.decode(from: payload) {
+                        self.report?.note(index: buffer.pageIndex ?? 0, elapsed: received - self.syncStarted, ingestDelay: nil)
+                    }
+                }
                 self.publishProgress(payload.count, "Skipped a page the pendant could not read")
             } catch {
                 guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
+                self.livePages.reset()
                 // Several unrelated failures land here (a page the pendant flagged as bad,
                 // a missing field, a disk error); say which, and how many, instead of
                 // blaming local storage for all of them.
                 self.restartIdleDetection()
+                if received >= self.syncStarted { self.report?.failures += 1 }
                 self.pageStoreFailureCount += 1
                 self.ackTracker.recordFailure()
                 self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"

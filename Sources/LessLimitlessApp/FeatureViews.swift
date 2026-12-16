@@ -445,8 +445,8 @@ struct PendantView: View {
                                 DetailLine(label: "Pendant is", value: recording == .recording ? "Recording" : recording == .listening ? "Listening for speech" : "Not recording")
                             }
                         }
-                        if let freed = client.lastFreed {
-                            DetailLine(label: "Freed on pendant", value: "\(freed.count) page(s), \(freed.at.formatted(date: .omitted, time: .shortened))")
+                        if let cleanup = client.lastCleanup {
+                            DetailLine(label: "Last cleanup", value: cleanup)
                         }
                         if client.state == .ready {
                             DetailLine(label: "Sync status", value: client.isSyncIdle ? "Looks complete (no new pages recently)" : "Receiving pages…")
@@ -454,7 +454,7 @@ struct PendantView: View {
                         Divider()
                         Label(
                             settings.freePendantStorageAfterSync
-                                ? "After a sync, pages safely stored on this Mac are deleted from the pendant."
+                                ? "After a sync, the app asks the pendant to free pages safely stored on this Mac."
                                 : "Sync only reads from the pendant. Nothing is deleted from it.",
                             systemImage: settings.freePendantStorageAfterSync ? "externaldrive.badge.minus" : "externaldrive.badge.checkmark"
                         )
@@ -518,13 +518,17 @@ struct PendantView: View {
                         case .reading:
                             // The pendant's used-page count is the best total available; it may
                             // not match pages received exactly, so the bar is capped at full.
-                            if let used = client.deviceStatus?.usedPages, used > 0 {
+                            if client.checkingLivePages {
+                                ProgressView("Checking pages already saved on this Mac…").controlSize(.small)
+                            } else if let used = client.deviceStatus?.usedPages, used > 0 {
                                 ProgressView(value: Double(min(client.syncPagesReceived + client.syncPagesFlagged, used)), total: Double(used))
                                     .frame(maxWidth: 320)
                             } else {
                                 ProgressView().controlSize(.small)
                             }
-                            Text("Reading pages from the pendant… \(client.syncPagesReceived) received (\(client.syncPagesNew) new)")
+                            if !client.checkingLivePages {
+                                Text("Reading pages from the pendant… \(client.syncPagesReceived) received (\(client.syncPagesNew) new)")
+                            }
                         case .importing:
                             ProgressView().controlSize(.small)
                             Text("Importing recordings…")
