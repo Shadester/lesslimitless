@@ -291,14 +291,14 @@ final class LibraryController: ObservableObject {
     func mediaURL(for recording: LibraryRecording) async -> URL? {
         guard let store, let url = try? await store.mediaURL(for: recording) else { return nil }
         if !FileManager.default.fileExists(atPath: url.path) {
-            guard case .pendant = recording.source, await rebuildPendantAudio(at: url, for: recording.id) else { return url }
+            guard case .pendant = recording.source, await rebuildPendantAudio(at: url, for: recording.id, encounterKey: recording.pendantEncounterKey) else { return nil }
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         return url
     }
 
     /// Decodes one pendant encounter's pages into the WAV `url` names (`PendantAudio/<archiveID>.wav.export/audio.wav`).
-    private func rebuildPendantAudio(at url: URL, for recordingID: UUID) async -> Bool {
+    private func rebuildPendantAudio(at url: URL, for recordingID: UUID, encounterKey: String?) async -> Bool {
         let folder = url.deletingLastPathComponent().lastPathComponent
         guard folder.hasSuffix(".wav.export") else { return false }
         let archiveID = String(folder.dropLast(".wav.export".count))
@@ -314,7 +314,7 @@ final class LibraryController: ObservableObject {
                 guard let pipeline = try? PendantVaultSessionPipeline(
                     vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: gap)
                 ) else { return false }
-                return (try? pipeline.exportEncounter(archiveID: archiveID, wavRootURL: wavRootURL)) != nil
+                return (try? pipeline.exportEncounter(archiveID: archiveID, wavRootURL: wavRootURL, encounterKey: encounterKey)) != nil
             }.value
         }
         audioBuilds[archiveID] = build
@@ -519,7 +519,11 @@ final class LibraryController: ObservableObject {
     /// part and keep the lines before it (with the user's edits and speaker names). "Transcribe Again" is not incremental.
     func transcribe(_ recording: LibraryRecording, job choice: TranscriptionChoice, incremental: Bool = false) async {
         guard let store, let storedURL = await mediaURL(for: recording), !storedURL.hasDirectoryPath else {
-            errorMessage = "Transcription requires a single local audio file"
+            if let store, recording.processingState == .captured {
+                _ = try? await store.update(id: recording.id) { if $0.processingState == .captured { $0.processingState = .failed } }
+                await reload()
+            }
+            errorMessage = "Transcription could not open the recording’s audio. Try syncing again."
             return
         }
         do { try await store.update(id: recording.id) { $0.processingState = .processing; $0.skipTranscription = false }; await reload() }

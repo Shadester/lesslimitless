@@ -1,3 +1,4 @@
+import Synchronization
 import Combine
 import CoreBluetooth
 import Foundation
@@ -25,7 +26,7 @@ public enum PendantClientState: String, Sendable {
     case ready
 }
 
-/// Main-queue CoreBluetooth transport for the non-destructive protocol subset.
+/// CoreBluetooth transport with a serial receive queue for the non-destructive protocol subset.
 /// Bluetooth is initialized only after `enable()` so permission is deferred.
 @MainActor
 public final class PendantClient: NSObject, ObservableObject {
@@ -39,15 +40,15 @@ public final class PendantClient: NSObject, ObservableObject {
     /// fixes it; an app cannot remove a pairing itself.
     @Published public private(set) var needsPairingReset = false
     @Published public private(set) var lastPayloadByteCount: Int?
-    @Published public private(set) var storedPageCount = 0
+    public private(set) var storedPageCount = 0
     /// The pendant's own report: pages used, and whether it is listening or recording.
     @Published public private(set) var deviceStatus: PendantDeviceStatus?
     /// Pages received since the current sync began, and how many of them were not already stored.
-    @Published public private(set) var syncPagesReceived = 0
-    @Published public private(set) var syncPagesNew = 0
+    public private(set) var syncPagesReceived = 0
+    public private(set) var syncPagesNew = 0
     /// Pages the pendant sent flagged as unreadable (no data, error code set) during this sync. They are skipped,
     /// not counted as failures, so they do not stop the pendant from being freed up to the last stored page.
-    @Published public private(set) var syncPagesFlagged = 0
+    public private(set) var syncPagesFlagged = 0
     /// How many pages the last `freeSyncedPages` told the pendant to delete, and when.
     /// Why the last `freeSyncedPages` freed nothing, if it did not.
     @Published public private(set) var lastFreeSkipReason: String?
@@ -63,7 +64,14 @@ public final class PendantClient: NSObject, ObservableObject {
 
     private static let rememberedPeripheralKey = "LessLimitless.rememberedPeripheral"
     private let defaults: UserDefaults
-    private var reassembler = FragmentReassembler()
+    // The main actor selects the active characteristic. Late callbacks from an old
+    // connection must never contribute fragments to a new page with the same index.
+    private nonisolated let fragments = Mutex((source: Optional<ObjectIdentifier>.none, buffer: FragmentBuffer()))
+    private let bluetoothQueue = DispatchQueue(label: "app.lesslimitless.bluetooth", qos: .userInitiated)
+    private var transfer = PendantTransferMetrics()
+    private var lastProgress = -Double.infinity
+    public var transferRate: Double? { transfer.pagesPerSecond }
+    public var averageIngestMilliseconds: Double? { transfer.averageIngestMilliseconds }
     private var central: CBCentralManager?
     private var discovered: [UUID: CBPeripheral] = [:]
     private var connectedPeripheral: CBPeripheral?
@@ -101,7 +109,7 @@ public final class PendantClient: NSObject, ObservableObject {
         initializePageVaultIfNeeded()
         state = .disconnected
         lastEvent = "Starting Bluetooth"
-        central = CBCentralManager(delegate: self, queue: .main)
+        central = CBCentralManager(delegate: self, queue: bluetoothQueue)
     }
 
     public func disable() {
@@ -162,7 +170,7 @@ public final class PendantClient: NSObject, ObservableObject {
 
     /// Resets the idle countdown; call whenever a page arrives or a sync begins.
     private func restartIdleDetection() {
-        isSyncIdle = false
+        if isSyncIdle { isSyncIdle = false }
         idleDetectionTask?.cancel()
         idleDetectionTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.idleThreshold * 1_000_000_000))
@@ -194,6 +202,7 @@ public final class PendantClient: NSObject, ObservableObject {
             Task { [weak self] in
                 let count = await ingestor.recordCount()
                 guard let self, self.pageIngestor === ingestor else { return }
+                self.objectWillChange.send()
                 self.storedPageCount = count
             }
         } catch {
@@ -222,7 +231,11 @@ public final class PendantClient: NSObject, ObservableObject {
         syncPagesReceived = 0
         syncPagesNew = 0
         syncPagesFlagged = 0
+        transfer = PendantTransferMetrics()
+        lastProgress = -.infinity
         syncGate = PendantSyncGate()
+        objectWillChange.send()
+        defer { objectWillChange.send() }
         let started = Date()
         requestDeviceStatus()
         requestStoredPages()
@@ -241,7 +254,11 @@ public final class PendantClient: NSObject, ObservableObject {
 
     /// Re-reads how many pages the vault holds, e.g. after a recording and its pages were deleted.
     public func refreshStoredPageCount() async {
-        if let ingestor = pageIngestor { storedPageCount = await ingestor.recordCount() }
+        if let ingestor = pageIngestor {
+            let count = await ingestor.recordCount()
+            objectWillChange.send()
+            storedPageCount = count
+        }
     }
 
     /// Tells the pendant to free the flash pages this download stored in the vault, up
@@ -383,9 +400,7 @@ public final class PendantClient: NSObject, ObservableObject {
         idleDetectionTask?.cancel()
         idleDetectionTask = nil
         isSyncIdle = false
-        // Replacing the actor prevents fragments from separate connections
-        // sharing an index from entering the same assembly state.
-        reassembler = FragmentReassembler()
+        fragments.withLock { $0 = (nil, FragmentBuffer()) }
     }
 
     private func failConnection(_ message: String) {
@@ -527,6 +542,8 @@ extension PendantClient: CBPeripheralDelegate {
                     self.controlCharacteristic = characteristic
                 case PendantUUIDs.data:
                     self.dataCharacteristic = characteristic
+                    let source = ObjectIdentifier(characteristic)
+                    self.fragments.withLock { $0 = (source, FragmentBuffer()) }
                     peripheral.setNotifyValue(true, for: characteristic)
                 case PendantUUIDs.batteryLevel:
                     self.batteryCharacteristic = characteristic
@@ -572,66 +589,86 @@ extension PendantClient: CBPeripheralDelegate {
     ) {
         let value = characteristic.value
         let uuid = characteristic.uuid.uuidString.uppercased()
-        Task { @MainActor in
-            guard self.isCurrent(peripheral) else { return }
-            if let error {
-                self.lastEvent = "Pendant update failed: \(error.localizedDescription)"
-                return
-            }
-            guard let value else { return }
-            if uuid == PendantUUIDs.batteryLevel {
-                if let level = value.first { self.batteryPercent = min(100, Int(level)) }
-                return
-            }
-            guard uuid == PendantUUIDs.data else { return }
-            let currentReassembler = self.reassembler
-            do {
-                let fragment = try PendantWire.decodeEnvelope(value)
-                guard let payload = try await currentReassembler.receive(fragment) else { return }
-                guard self.isCurrent(peripheral), self.reassembler === currentReassembler else { return }
-                self.lastPayloadByteCount = payload.count
-                if let status = PendantDeviceStatusParser.decode(from: payload) {
-                    self.deviceStatus = status
-                    self.syncGate.noteStatus(usedPages: status.usedPages)
+        guard error == nil, let value, uuid == PendantUUIDs.data else {
+            Task { @MainActor in
+                guard self.isCurrent(peripheral) else { return }
+                if let error {
+                    self.lastEvent = "Pendant update failed: \(error.localizedDescription)"
+                } else if uuid == PendantUUIDs.batteryLevel, let level = value?.first {
+                    self.batteryPercent = min(100, Int(level))
                 }
-                do {
-                    if let ingestor = self.pageIngestor,
-                       let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
-                        // Only a page counts as the pendant still sending; status messages arrive all the time.
-                        self.restartIdleDetection()
-                        self.storedPageCount = await ingestor.recordCount()
-                        // protobuf3 leaves a 0 off the wire, so the pendant's very first page has no index field; the ingestor reads it as 0 too.
-                        self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0)
-                        self.syncPagesReceived += 1
-                        if case .stored = ingestion.result { self.syncPagesNew += 1 }
-                        self.lastEvent = ingestion.summary == nil
-                            ? "Stored raw page; metadata needs review"
-                            : "Stored pendant page locally"
-                    } else {
-                        self.lastEvent = "Received pendant data"
-                    }
-                } catch PendantPageIngestorError.deviceReportedPageError {
-                    // The pendant itself says it cannot read this page and sent none of its data, so there is
-                    // nothing to store. It is not a failure of ours (the ingestor logs it), and it must not stop
-                    // the pendant from being freed, or a bad block would keep the flash full for ever.
-                    self.restartIdleDetection()
-                    self.syncPagesFlagged += 1
-                    self.lastEvent = "Skipped a page the pendant could not read"
-                } catch {
-                    // Several unrelated failures land here (a page the pendant flagged as bad,
-                    // a missing field, a disk error); say which, and how many, instead of
-                    // blaming local storage for all of them.
-                    self.restartIdleDetection()
-                    self.pageStoreFailureCount += 1
-                    self.ackTracker.recordFailure()
-                    self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
-                    self.lastEvent = self.pageVaultError ?? "Local page vault error"
-                }
-                self.onPayload?(payload)
-            } catch {
-                self.lastEvent = "Ignored malformed pendant data"
             }
+            return
         }
+        let received = ProcessInfo.processInfo.systemUptime
+        let payload: Data
+        do {
+            let fragment = try PendantWire.decodeEnvelope(value)
+            let source = ObjectIdentifier(characteristic)
+            guard let complete = try fragments.withLock({ state -> Data? in
+                guard state.source == source else { return nil }
+                return try state.buffer.receive(fragment)
+            }) else { return }
+            payload = complete
+        } catch {
+            Task { @MainActor in
+                if self.isCurrent(peripheral) { self.lastEvent = "Ignored malformed pendant data" }
+            }
+            return
+        }
+        Task { @MainActor in
+            guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
+            if let status = PendantDeviceStatusParser.decode(from: payload) {
+                if self.deviceStatus != status { self.deviceStatus = status }
+                self.syncGate.noteStatus(usedPages: status.usedPages)
+            }
+            do {
+                if let ingestor = self.pageIngestor,
+                   let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
+                    guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
+                    // Only a page counts as the pendant still sending; status messages arrive all the time.
+                    self.restartIdleDetection()
+                    self.transfer.record(received: received, stored: ProcessInfo.processInfo.systemUptime)
+                    if case .stored = ingestion.result { self.storedPageCount += 1 }
+                    // protobuf3 leaves a 0 off the wire, so the pendant's very first page has no index field; the ingestor reads it as 0 too.
+                    self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0)
+                    self.syncPagesReceived += 1
+                    if case .stored = ingestion.result { self.syncPagesNew += 1 }
+                    self.publishProgress(payload.count, ingestion.summary == nil
+                        ? "Stored raw page; metadata needs review"
+                        : "Stored pendant page locally")
+                } else {
+                    self.publishProgress(payload.count, "Received pendant data")
+                }
+            } catch PendantPageIngestorError.deviceReportedPageError {
+                guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
+                // The pendant itself says it cannot read this page and sent none of its data, so there is
+                // nothing to store. It is not a failure of ours (the ingestor logs it), and it must not stop
+                // the pendant from being freed, or a bad block would keep the flash full for ever.
+                self.restartIdleDetection()
+                self.syncPagesFlagged += 1
+                self.publishProgress(payload.count, "Skipped a page the pendant could not read")
+            } catch {
+                guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
+                // Several unrelated failures land here (a page the pendant flagged as bad,
+                // a missing field, a disk error); say which, and how many, instead of
+                // blaming local storage for all of them.
+                self.restartIdleDetection()
+                self.pageStoreFailureCount += 1
+                self.ackTracker.recordFailure()
+                self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
+                self.lastEvent = self.pageVaultError ?? "Local page vault error"
+            }
+            self.onPayload?(payload)
+        }
+    }
+
+    private func publishProgress(_ bytes: Int, _ message: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastProgress >= 0.25 else { return }
+        lastProgress = now
+        lastPayloadByteCount = bytes
+        lastEvent = message
     }
 
     nonisolated public func peripheral(

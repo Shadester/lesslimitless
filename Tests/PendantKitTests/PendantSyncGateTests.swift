@@ -37,4 +37,15 @@ final class PendantSyncGateTests: XCTestCase {
         XCTAssertNil(gate.finish(pagesReceived: 50, elapsed: 59, isIdle: false))
         XCTAssertEqual(gate.finish(pagesReceived: 50, elapsed: 60, isIdle: false), .timedOut)
     }
+
+    func testArrivalRateAndStorageDelayAreIndependent() throws {
+        var metrics = PendantTransferMetrics()
+        XCTAssertNil(metrics.averageIngestMilliseconds)
+        metrics.record(received: 10, stored: 10.02)
+        XCTAssertNil(metrics.pagesPerSecond)
+        metrics.record(received: 10.1, stored: 10.14)
+        metrics.record(received: 10.2, stored: 10.26)
+        XCTAssertEqual(try XCTUnwrap(metrics.pagesPerSecond), 10, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(metrics.averageIngestMilliseconds), 40, accuracy: 0.001)
+    }
 }

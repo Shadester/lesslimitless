@@ -30,3 +30,28 @@ struct PendantSyncGate {
         return nil
     }
 }
+
+/// Monotonic timestamps at the final BLE fragment and after verified ingestion.
+/// Exclude status notifications, device errors and the trailing idle wait.
+struct PendantTransferMetrics {
+    private var first: TimeInterval?
+    private var last: TimeInterval = 0
+    private var count = 0
+    private var delay: TimeInterval = 0
+
+    mutating func record(received: TimeInterval, stored: TimeInterval) {
+        first = min(first ?? received, received)
+        last = max(last, received)
+        count += 1
+        delay += max(0, stored - received)
+    }
+
+    var pagesPerSecond: Double? {
+        guard let first, last > first else { return nil }
+        return Double(count - 1) / (last - first)
+    }
+
+    var averageIngestMilliseconds: Double? {
+        count == 0 ? nil : delay * 1000 / Double(count)
+    }
+}

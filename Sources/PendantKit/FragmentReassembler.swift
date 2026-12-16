@@ -2,6 +2,23 @@ import Foundation
 
 /// Bounded, timeout-aware assembly of out-of-order BLE notifications.
 public actor FragmentReassembler {
+    private var buffer: FragmentBuffer
+
+    public init(timeout: TimeInterval = 15, maximumPendingMessages: Int = 16, maximumMessageBytes: Int = PendantWire.maximumPayloadBytes) {
+        buffer = FragmentBuffer(timeout: timeout, maximumPendingMessages: maximumPendingMessages, maximumMessageBytes: maximumMessageBytes)
+    }
+
+    public func receive(_ fragment: PendantFragment, now: Date = Date()) throws -> Data? {
+        try buffer.receive(fragment, now: now)
+    }
+
+    public func expire(at now: Date = Date()) { buffer.expire(at: now) }
+    public func reset() { buffer.reset() }
+    public var pendingMessageCount: Int { buffer.pendingMessageCount }
+}
+
+/// Also used synchronously on the serial Bluetooth callback queue.
+struct FragmentBuffer: Sendable {
     private struct Pending: Sendable {
         let count: UInt16
         var fragments: [UInt16: Data]
@@ -14,7 +31,7 @@ public actor FragmentReassembler {
     private let maximumPendingMessages: Int
     private let maximumMessageBytes: Int
 
-    public init(
+    init(
         timeout: TimeInterval = 15,
         maximumPendingMessages: Int = 16,
         maximumMessageBytes: Int = PendantWire.maximumPayloadBytes
@@ -24,7 +41,7 @@ public actor FragmentReassembler {
         self.maximumMessageBytes = max(1, maximumMessageBytes)
     }
 
-    public func receive(_ fragment: PendantFragment, now: Date = Date()) throws -> Data? {
+    mutating func receive(_ fragment: PendantFragment, now: Date = Date()) throws -> Data? {
         expire(at: now)
         guard fragment.count > 0, fragment.count <= PendantWire.maximumFragmentCount else {
             throw PendantWireError.invalidFragmentCount
@@ -85,17 +102,17 @@ public actor FragmentReassembler {
         return assembled
     }
 
-    public func expire(at now: Date = Date()) {
+    mutating func expire(at now: Date = Date()) {
         pending = pending.filter { now.timeIntervalSince($0.value.lastUpdated) < timeout }
     }
 
-    public func reset() {
+    mutating func reset() {
         pending.removeAll(keepingCapacity: false)
     }
 
-    public var pendingMessageCount: Int { pending.count }
+    var pendingMessageCount: Int { pending.count }
 
-    private func evictOldest() {
+    private mutating func evictOldest() {
         guard let oldest = pending.min(by: { $0.value.lastUpdated < $1.value.lastUpdated }) else { return }
         pending.removeValue(forKey: oldest.key)
     }

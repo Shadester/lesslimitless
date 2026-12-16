@@ -81,6 +81,11 @@ final class PendantMetadataPathTests: XCTestCase {
         XCTAssertEqual(PendantPageIndex.rawReadCount - settled, 1 + 3, "the grown encounter's three usable pages for the export")
         XCTAssertEqual(try pipeline.exportEncounter(archiveID: grown.exportedSessions[1].archiveID, wavRootURL: fixture.exports), built)
         XCTAssertEqual(PendantPageIndex.rawReadCount - settled, 1 + 3, "a second ask finds the audio already made")
+        let original = first.exportedSessions[1]
+        let earlier = try pipeline.exportEncounter(archiveID: original.archiveID, wavRootURL: fixture.exports, encounterKey: original.encounterKey)
+        XCTAssertEqual(earlier.manifest.sessionID, original.archiveID)
+        XCTAssertLessThan(earlier.manifest.wavByteCount, built.manifest.wavByteCount)
+        XCTAssertThrowsError(try pipeline.exportEncounter(archiveID: "pendant-nope", wavRootURL: fixture.exports, encounterKey: original.encounterKey))
         XCTAssertThrowsError(try pipeline.exportEncounter(archiveID: "pendant-nope", wavRootURL: fixture.exports)) {
             XCTAssertEqual($0 as? DecodedSessionExporterError, .unknownSession("pendant-nope"))
         }

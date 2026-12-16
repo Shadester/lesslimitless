@@ -46,9 +46,13 @@ final class PendantSyncCoordinator: ObservableObject {
         } else {
             let result = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
             let pages = includePageCounts && client.syncPagesReceived > 0 ? " Read \(client.syncPagesReceived) pages (\(client.syncPagesNew) new)." : ""
+            let timing: String
+            if includePageCounts, let rate = client.transferRate, let delay = client.averageIngestMilliseconds {
+                timing = String(format: " %.1f pages/s, %.1f ms average from receipt to storage.", rate, delay)
+            } else { timing = "" }
             let skipped = client.syncPagesFlagged > 0 ? " Skipped \(client.syncPagesFlagged) pages the pendant could not read." : ""
             let removed = library.removedUnusedPages > 0 ? " Removed \(library.removedUnusedPages) unused pages." : ""
-            statusText = result + pages + skipped + note + removed
+            statusText = result + pages + timing + skipped + note + removed
         }
         phase = nil
         if automatic, imported > 0, !NSApplication.shared.isActive {

@@ -232,10 +232,14 @@ public struct PendantVaultSessionPipeline {
     /// The WAV of one encounter (named by `archiveID`, as `describeForLibrary` reports it), made from the vault's pages
     /// if it is not already below `wavRootURL`. A page that cannot be read now is forgotten, so the next sync reports it.
     @discardableResult
-    public func exportEncounter(archiveID: String, wavRootURL: URL) throws -> DecodedSessionExport {
+    public func exportEncounter(archiveID: String, wavRootURL: URL, encounterKey: String? = nil) throws -> DecodedSessionExport {
         let exporter = try DecodedSessionExporter(rootURL: wavRootURL)
         if let existing = exporter.existingExport(sessionID: archiveID) { return existing }
-        guard let session = metadataSessions().sessions.first(where: { (try? Self.archiveID(for: $0, ledger: ledger)) == archiveID }) else {
+        let sessions = metadataSessions().sessions
+        let current = sessions.first { (try? Self.archiveID(for: $0, ledger: ledger)) == archiveID }
+        guard let session = current ?? encounterKey.flatMap({ key in
+            sessions.first { Self.encounterKey(for: $0) == key }.flatMap { prefix(of: $0, matching: archiveID) }
+        }) else {
             throw DecodedSessionExporterError.unknownSession(archiveID)
         }
         let full: PendantSessionManifest
@@ -510,16 +514,37 @@ public struct PendantVaultSessionPipeline {
         Set(session.contributions.map { pageKey(for: $0.identity) })
     }
 
-    private static func archiveID(for session: PendantSessionManifest, ledger: PendantPageLedger) throws -> String {
-        let source = try session.contributions.map { contribution -> String in
-            guard let record = ledger.record(for: contribution.identity) else {
-                throw PendantPageLedgerError.missingPage(contribution.identity)
+    // A live pendant can append pages between import and transcription. Only rebuild the
+    // exact prefix whose ordered identities and raw hashes match the original cache ID.
+    private func prefix(of session: PendantSessionManifest, matching archiveID: String) -> PendantSessionManifest? {
+        var digest = SHA256()
+        for (index, page) in session.contributions.dropLast().enumerated() {
+            guard let bytes = try? Self.archiveComponent(page.identity, first: index == 0, ledger: ledger) else { return nil }
+            digest.update(data: bytes)
+            if Self.archiveName(digest) == archiveID {
+                return PendantSessionManifest(index: session.index, contributions: Array(session.contributions.prefix(index + 1)),
+                                              openingBoundary: session.openingBoundary, closingBoundary: nil)
             }
-            let identity = contribution.identity
-            return "\(identity.deviceID)\u{1F}\(identity.sessionID)\u{1F}\(identity.runID)\u{1F}\(identity.sequence)\u{1F}\(identity.pageIndex)\u{1F}\(record.rawPageHash)"
-        }.joined(separator: "\u{1E}")
-        let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "pendant-\(hash.prefix(24))"
+        }
+        return nil
+    }
+
+    private static func archiveComponent(_ identity: PendantPageIdentity, first: Bool, ledger: PendantPageLedger) throws -> Data {
+        guard let record = ledger.record(for: identity) else { throw PendantPageLedgerError.missingPage(identity) }
+        let fields = [identity.deviceID, identity.sessionID, identity.runID, String(identity.sequence), String(identity.pageIndex), record.rawPageHash]
+        return Data(((first ? "" : "\u{1E}") + fields.joined(separator: "\u{1F}")).utf8)
+    }
+
+    private static func archiveName(_ digest: SHA256) -> String {
+        "pendant-" + digest.finalize().prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func archiveID(for session: PendantSessionManifest, ledger: PendantPageLedger) throws -> String {
+        var digest = SHA256()
+        for (index, page) in session.contributions.enumerated() {
+            digest.update(data: try archiveComponent(page.identity, first: index == 0, ledger: ledger))
+        }
+        return archiveName(digest)
     }
 
     private struct GroupKey: Hashable {
