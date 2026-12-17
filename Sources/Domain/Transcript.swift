@@ -73,6 +73,22 @@ extension Array where Element == TranscriptSegment {
         return result
     }
 
+    /// Stretches where whisper wrote lines but none survived the clean-up: it got stuck repeating itself, sometimes
+    /// until the end of the file, and the speech there was never transcribed. Silence has no lines and is not one.
+    /// `self` is whisper's raw output, `cleaned` what was kept of it.
+    public func stuckRanges(cleaned: [TranscriptSegment], minimumDuration: TimeInterval = 120) -> [Range<TimeInterval>] {
+        guard let first = map(\.startTime).min(), let last = map(\.endTime).max() else { return [] }
+        var ranges: [Range<TimeInterval>] = []
+        var from = first
+        // A collapsed run spans its whole loop, so a kept line only vouches for one whisper window (30 s).
+        for line in cleaned.map({ ($0.startTime, Swift.min($0.endTime, $0.startTime + 30)) }) + [(last, last)] {
+            let gap = from..<Swift.max(from, line.0)
+            if gap.upperBound - from >= minimumDuration, filter({ gap.contains($0.startTime) }).count >= 3 { ranges.append(gap) }
+            from = Swift.max(from, line.1)
+        }
+        return ranges
+    }
+
     private static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?").union(.whitespacesAndNewlines)).lowercased()
     }

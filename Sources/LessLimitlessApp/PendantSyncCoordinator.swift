@@ -40,8 +40,7 @@ final class PendantSyncCoordinator: ObservableObject {
             statusText = error + note
         } else {
             let result = imported > 0 ? "Synced \(imported) recording(s)." : "No new recordings to sync."
-            let removed = library.removedUnusedPages > 0 ? " Removed \(library.removedUnusedPages) unused pages." : ""
-            statusText = result + note + removed
+            statusText = result + note
         }
         phase = nil
         if automatic, imported > 0, !NSApplication.shared.isActive {

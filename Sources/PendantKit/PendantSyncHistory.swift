@@ -77,27 +77,9 @@ struct PendantSyncReport: Codable, Sendable {
         }
     }
 
+    /// Shown after a sync, so only what went wrong. The numbers are in sync-history.json.
     var summary: String {
-        var parts = ["Read \(received) pages (\(newlyStored) newly stored, \(received - newlyStored) duplicates)."]
-        if let verifiedLivePages {
-            if let outstandingPage {
-                parts.insert("Verified \(verifiedLivePages) live pages locally.", at: 0)
-                if !readableIndices.contains(outstandingPage) {
-                    parts.append("The last page was left on the pendant for a later sync.")
-                }
-            } else {
-                parts = ["Verified \(verifiedLivePages) live pages on this Mac and skipped the download."]
-            }
-        }
-        if let pagesPerSecond, let averageIngestMilliseconds {
-            parts.append(String(format: "%.1f pages/s, %.1f ms average from receipt to storage.", pagesPerSecond, averageIngestMilliseconds))
-        }
-        if !previouslyRead.isEmpty { parts.append("\(previouslyRead.count) readable indices seen in earlier syncs.") }
-        if flagged > 0 { parts.append("\(flagged) unreadable pages (\(previouslyFlagged.count) indices flagged before).") }
-        if !flaggedAfterRead.isEmpty { parts.append("\(flaggedAfterRead.count) flagged indices were readable in an earlier sync.") }
-        if failures > 0 { parts.append("\(failures) pages failed to save.") }
-        if !storage.message.isEmpty { parts.append(storage.message) }
-        return parts.joined(separator: " ")
+        failures > 0 ? "\(failures) pages failed to save." : ""
     }
 }
 

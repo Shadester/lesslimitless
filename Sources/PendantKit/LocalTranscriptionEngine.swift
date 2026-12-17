@@ -55,20 +55,7 @@ public final class LocalTranscriptionEngine {
     public func transcribe(_ job: LocalTranscriptionJob, isCancelled: @escaping () -> Bool = { false }) throws -> LocalTranscriptionResult {
         try validate(job)
         if isCancelled() { throw LocalTranscriptionError.cancelled }
-        let output = try runner.run(
-            executableURL: job.executableURL.standardizedFileURL,
-            arguments: job.arguments,
-            timeout: job.timeout,
-            maximumOutputBytes: job.maximumOutputBytes,
-            isCancelled: isCancelled
-        )
-        if isCancelled() { throw LocalTranscriptionError.cancelled }
-        guard output.exitStatus == 0 else {
-            throw LocalTranscriptionError.processFailed(
-                exitStatus: output.exitStatus,
-                stderr: String(decoding: output.stderr, as: UTF8.self)
-            )
-        }
+        let output = try run(job, arguments: job.arguments, isCancelled: isCancelled)
 
         let provenance = LocalTranscriptionProvenance(
             executableURL: job.executableURL.standardizedFileURL,
@@ -81,6 +68,49 @@ public final class LocalTranscriptionEngine {
         if !job.expectsTimestampedJSON {
             return LocalTranscriptionResult(text: String(decoding: output.stdout, as: UTF8.self), segments: [], language: nil, provenance: provenance)
         }
+        let parsed = try Self.readSidecar(of: job)
+        let requested = job.arguments.firstIndex(of: "-l").flatMap { job.arguments.indices.contains($0 + 1) ? job.arguments[$0 + 1] : nil }
+        let language = parsed.language ?? (requested == "auto" ? nil : requested)
+        func clean(_ raw: [TranscriptSegment]) -> [TranscriptSegment] {
+            raw.collapsingHallucinatedRepeats().droppingKnownHallucinations().droppingWrongScriptGibberish(language: language)
+        }
+        var segments = clean(parsed.segments)
+        // A repeat loop is primed by whisper's own earlier text, so those stretches are done again without context.
+        for range in parsed.segments.stuckRanges(cleaned: segments) {
+            var arguments = job.arguments
+            for flag in ["-ot", "-d", "-mc"] {
+                if let index = arguments.firstIndex(of: flag) { arguments.removeSubrange(index..<Swift.min(index + 2, arguments.count)) }
+            }
+            arguments += ["-mc", "0", "-ot", String(Int(range.lowerBound * 1000)), "-d", String(Int((range.upperBound - range.lowerBound) * 1000))]
+            _ = try run(job, arguments: arguments, isCancelled: isCancelled)
+            let redone = clean(try Self.readSidecar(of: job).segments).filter { range.contains($0.startTime) }
+            guard !redone.isEmpty else { continue }
+            segments.removeAll { range.contains($0.startTime) }
+            segments += redone
+            segments.sort { $0.startTime < $1.startTime }
+        }
+        return LocalTranscriptionResult(text: parsed.text, segments: segments, language: parsed.language, provenance: provenance)
+    }
+
+    private func run(_ job: LocalTranscriptionJob, arguments: [String], isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
+        let output = try runner.run(
+            executableURL: job.executableURL.standardizedFileURL,
+            arguments: arguments,
+            timeout: job.timeout,
+            maximumOutputBytes: job.maximumOutputBytes,
+            isCancelled: isCancelled
+        )
+        if isCancelled() { throw LocalTranscriptionError.cancelled }
+        guard output.exitStatus == 0 else {
+            throw LocalTranscriptionError.processFailed(
+                exitStatus: output.exitStatus,
+                stderr: String(decoding: output.stderr, as: UTF8.self)
+            )
+        }
+        return output
+    }
+
+    private static func readSidecar(of job: LocalTranscriptionJob) throws -> (text: String, segments: [TranscriptSegment], language: String?) {
         // whisper.cpp's -oj flag writes JSON to a "<audio path>.json" sidecar file
         // next to the input rather than printing it to stdout.
         let sidecarURL = job.audioURL.standardizedFileURL.appendingPathExtension("json")
@@ -88,11 +118,7 @@ public final class LocalTranscriptionEngine {
             throw LocalTranscriptionError.malformedTranscript
         }
         try? FileManager.default.removeItem(at: sidecarURL)
-        let parsed = try Self.parseTimestampedJSON(sidecarData)
-        let requested = job.arguments.firstIndex(of: "-l").flatMap { job.arguments.indices.contains($0 + 1) ? job.arguments[$0 + 1] : nil }
-        let language = parsed.language ?? (requested == "auto" ? nil : requested)
-        let segments = parsed.segments.collapsingHallucinatedRepeats().droppingKnownHallucinations().droppingWrongScriptGibberish(language: language)
-        return LocalTranscriptionResult(text: parsed.text, segments: segments, language: parsed.language, provenance: provenance)
+        return try parseTimestampedJSON(sidecarData)
     }
 
     private func validate(_ job: LocalTranscriptionJob) throws {

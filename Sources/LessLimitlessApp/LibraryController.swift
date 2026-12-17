@@ -29,7 +29,6 @@ final class LibraryController: ObservableObject {
     /// The most the folder of decoded pendant audio may hold. Older audio is made again from the vault when needed.
     private static let pendantAudioCacheBytes: Int64 = 200_000_000
     /// How many pages the last sync deleted because they belonged to no recording.
-    @Published private(set) var removedUnusedPages = 0
     /// True while a split or merge runs; background syncs and the transcription queue wait for it.
     @Published private(set) var isCuttingConversations = false
     private var directoryWatcher: DispatchSourceFileSystemObject?
@@ -367,7 +366,6 @@ final class LibraryController: ObservableObject {
         defer { isSyncingPendant = false }
         self.encounterGapMilliseconds = encounterGapMilliseconds
         errorMessage = nil // an old failure must not be reported as this sync's result
-        removedUnusedPages = 0
         let vaultRootURL = rootURL.appendingPathComponent("RawPageVault", isDirectory: true)
         let deletedKeys = deletedEncounters.keys
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
@@ -387,7 +385,6 @@ final class LibraryController: ObservableObject {
                 return (report, removed)
             }.value
             report = result.0
-            removedUnusedPages = result.1
         } catch {
             errorMessage = "Could not sync pendant pages to the library"
             return 0
