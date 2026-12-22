@@ -207,13 +207,10 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 OUTPUT="$APP"
 if (( MAKE_DMG )); then
   DMG="$DIST/Less-Limitless.dmg"
-  STAGE="$DIST/dmg-stage"
-  rm -rf "$STAGE" "$DMG"
-  mkdir -p "$STAGE"
-  cp -R "$APP" "$STAGE/"
-  ln -s /Applications "$STAGE/Applications"
-  hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-  rm -rf "$STAGE"
+  rm -f "$DMG"
+  # dmgbuild writes the window layout (background, icon positions) without scripting Finder, so it works on CI.
+  command -v dmgbuild >/dev/null || { echo "dmgbuild is missing: python3 -m venv .build/dmg && .build/dmg/bin/pip install dmgbuild, then put .build/dmg/bin on PATH" >&2; exit 1; }
+  dmgbuild -s "$ROOT/scripts/dmg-settings.py" -D "app=$APP" -D "root=$ROOT" -D "icon=$APP/Contents/Resources/AppIcon.icns" "$APP_NAME" "$DMG"
   # Gatekeeper checks the disk image's own signature when it is opened, not just the app inside.
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
     codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"

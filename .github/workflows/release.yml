@@ -17,6 +17,11 @@ jobs:
           xcode-version: latest
       - name: Install native dependencies
         run: brew install opus pkg-config cmake
+      - name: Install dmgbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/pip" install dmgbuild
+          echo "$RUNNER_TEMP/dmg/bin" >> "$GITHUB_PATH"
       - name: Set keychain path
         run: echo "KEYCHAIN_PATH=$RUNNER_TEMP/lesslimitless-signing.keychain-db" >> "$GITHUB_ENV"
       - name: Import Developer ID certificate

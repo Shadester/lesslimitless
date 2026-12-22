@@ -45,6 +45,8 @@ Repository secrets:
 | `APPLE_API_ISSUER_ID` | Issuer ID |
 | `SPARKLE_ED_PRIVATE_KEY` | Private key that signs updates |
 
+The DMG window (background, icon positions) comes from `scripts/dmg-settings.py` through `dmgbuild` (`python3 -m venv .build/dmg && .build/dmg/bin/pip install dmgbuild`, put it on `PATH`; CI installs it). The background is `Resources/dmg/background.tiff`, drawn by `scripts/make-dmg-background.sh` (needs ImageMagick); icon positions must match the arrow in it.
+
 Signed local build: `./scripts/build-macos.sh --identity "Developer ID Application: Your Name (TEAMID)" --version X.Y.Z --build 1 --dmg --test`. To notarize, create an `xcrun notarytool` Keychain profile and add `--notary-profile lesslimitless-notary --notarize`. The script embeds `libopus`, rewrites its load path, signs nested code first, verifies the signature and staples the result. It never stores Apple credentials.
 
 Sparkle reads `appcast.xml` from the latest GitHub Release (feed URL and public key are in `Info.plist`). To make the signing key, once:
