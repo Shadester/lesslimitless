@@ -313,10 +313,7 @@ private struct LibraryRecordingRow: View {
 struct RecordView: View {
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var settings: AppSettingsController
-    @StateObject private var capture = MacAudioCaptureService()
-    @State private var selectedApplication: MacAudioCaptureApplication?
-    @State private var captureSystemAudio = true
-    @State private var includeMicrophone = false
+    @EnvironmentObject private var capture: MacAudioCaptureService
 
     var body: some View {
         ScrollView {
@@ -326,24 +323,28 @@ struct RecordView: View {
                     title: capture.state == .recording ? "Recording on this Mac" : "Record on this Mac",
                     subtitle: capture.errorMessage ?? statusText
                 )
+                if let url = capture.permissionSettingsURL {
+                    Link("Open Privacy Settings", destination: url)
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                }
                 GroupBox("Capture source") {
                     VStack(alignment: .leading, spacing: 14) {
-                        Picker("Source", selection: $captureSystemAudio) {
+                        Picker("Source", selection: $capture.captureSystemAudio) {
                             Text("System audio").tag(true)
                             Text("One application").tag(false)
                         }.pickerStyle(.segmented)
-                        if !captureSystemAudio {
-                            Picker("Application", selection: $selectedApplication) {
+                        if !capture.captureSystemAudio {
+                            Picker("Application", selection: $capture.selectedApplication) {
                                 Text("Choose an application…").tag(MacAudioCaptureApplication?.none)
                                 ForEach(capture.eligibleApplications) { application in
                                     Text(application.name).tag(MacAudioCaptureApplication?.some(application))
                                 }
                             }
                         }
-                        Toggle("Include microphone", isOn: $includeMicrophone)
+                        Toggle("Include microphone", isOn: $capture.includeMicrophone)
                         Divider()
                         LevelRow(label: "System audio", value: capture.systemAudioLevel)
-                        if includeMicrophone { LevelRow(label: "Microphone", value: capture.microphoneLevel) }
+                        if capture.includeMicrophone { LevelRow(label: "Microphone", value: capture.microphoneLevel) }
                     }.padding(8)
                 }
                 HStack {
@@ -353,7 +354,7 @@ struct RecordView: View {
                     } else {
                         Button("Start Recording", systemImage: "record.circle.fill") { startCapture() }
                             .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
-                            .disabled(!captureSystemAudio && selectedApplication == nil)
+                            .disabled(!capture.captureSystemAudio && capture.selectedApplication == nil)
                         Button("Refresh Applications") { Task { await capture.refreshEligibleApplications() } }
                     }
                 }
@@ -365,14 +366,6 @@ struct RecordView: View {
         }
         .navigationTitle("Record")
         .task { await capture.refreshEligibleApplications() }
-        .onAppear {
-            capture.onRecordingFinished = { directory, request in
-                Task {
-                    await library.registerCapture(directory: directory, request: request)
-                    await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
-                }
-            }
-        }
     }
 
     private var statusText: String {
@@ -387,13 +380,11 @@ struct RecordView: View {
     }
 
     private func startCapture() {
-        let source: MacAudioCaptureSource = captureSystemAudio
+        let source: MacAudioCaptureSource = capture.captureSystemAudio
             ? .systemAudio
-            : .application(selectedApplication!)
-        let request = MacAudioCaptureRequest(source: source, includeMicrophone: includeMicrophone)
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LessLimitless", isDirectory: true)
-            .appendingPathComponent("MacCapture", isDirectory: true)
+            : .application(capture.selectedApplication!)
+        let request = MacAudioCaptureRequest(source: source, includeMicrophone: capture.includeMicrophone)
+        let root = library.libraryFolder.appendingPathComponent("MacCapture", isDirectory: true)
         Task { await capture.start(request: request, under: root) }
     }
 }

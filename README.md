@@ -20,7 +20,7 @@ Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recor
 ## Features
 
 - 📡 **Pendant sync**: pairing, battery and download over Bluetooth. Every raw page is hash-verified and kept before anything is parsed, and the pendant is never told to delete a page until it is stored. Freeing pendant storage is opt-in.
-- 🎧 **Mac capture**: system or per-app audio plus an optional microphone. The **Record** page (⌘4) is on by default and can be hidden in Settings.
+- 🎧 **Mac capture**: system or per-app audio plus an optional microphone. The **Record** page (⌘5) is on by default and can be hidden in Settings.
 - 🗣️ **Transcription**: whisper.cpp on your Mac, in any language it detects. Growing recordings only transcribe the new audio, and junk like subtitle credits and repeated phrases is filtered out. Optionally use ElevenLabs Scribe instead (off until you add a key and agree to the upload).
 - 👥 **Speakers and voice prints**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers on the **Speakers** page (⌘3) or in a recording. Voices you named before get the name guessed, and you confirm it. The automatic summary waits until every speaker has a name.
 - 🕒 **Time of day and the Day timeline** (⌘5): every line shows the time it was said, and the day is one zoomable lane. Cut it into conversations (split, merge, or let your provider suggest), exactly and undoably. **Recap** sums up the day.

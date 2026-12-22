@@ -521,16 +521,25 @@ final class LibraryController: ObservableObject {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    func registerCapture(directory: URL, request: MacAudioCaptureRequest) async {
-        guard let store else { return }
+    /// True when there is nothing left to do for this folder: it is in the library, or holds no audio.
+    func registerCapture(directory: URL) async -> Bool {
+        guard let store else { return false }
         let standardized = directory.standardizedFileURL
         let rootPath = rootURL.standardizedFileURL.path.hasSuffix("/") ? rootURL.standardizedFileURL.path : rootURL.standardizedFileURL.path + "/"
         guard standardized.path.hasPrefix(rootPath) else {
             errorMessage = "Capture was outside the local library root"
-            return
+            return false
         }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let manifest = (try? Data(contentsOf: standardized.appendingPathComponent("manifest.json")))
+            .flatMap({ try? decoder.decode(MacAudioCaptureManifest.self, from: $0) }) else {
+            return !FileManager.default.fileExists(atPath: standardized.path)
+        }
+        let folder = String(standardized.path.dropFirst(rootPath.count)) + "/"
+        if await store.recordings().contains(where: { $0.mediaRelativePath?.hasPrefix(folder) == true }) { return true }
         let source: RecordingSource
-        switch request.source {
+        switch manifest.source {
         case .systemAudio: source = .systemAudio
         case .application(let application): source = .macApplication(name: application.name)
         }
@@ -540,24 +549,24 @@ final class LibraryController: ObservableObject {
             let asset = try await CaptureFinalizer.finalize(directory: standardized)
             let relative = String(asset.standardizedFileURL.path.dropFirst(rootPath.count))
             // The capture started when its first segment did, not now; times of day in the transcript count from there.
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let manifest = (try? Data(contentsOf: standardized.appendingPathComponent("manifest.json")))
-                .flatMap { try? decoder.decode(MacAudioCaptureManifest.self, from: $0) }
-            let started = manifest?.segments.filter { $0.track == "screen" }.map(\.startedAt).min() ?? manifest?.createdAt ?? Date()
+            let started = manifest.segments.filter { $0.track == "screen" }.map(\.startedAt).min() ?? manifest.createdAt
             let recording = LibraryRecording(
-                title: captureTitle(for: request),
+                title: captureTitle(for: manifest.source),
                 source: source,
                 mediaRelativePath: relative,
                 startedAt: started,
-                endedAt: Date(),
+                endedAt: manifest.updatedAt,
                 processingState: .captured,
                 tags: ["Mac Capture"]
             )
             try await store.create(recording)
             await reload()
+            return true
+        } catch CaptureFinalizer.Error.noScreenAudio {
+            return true
         } catch {
             errorMessage = "Could not finalize captured audio for the library"
+            return false
         }
     }
 
@@ -1151,8 +1160,8 @@ final class LibraryController: ObservableObject {
         return date > Date(timeIntervalSince1970: 1_577_836_800) ? date : nil
     }
 
-    private func captureTitle(for request: MacAudioCaptureRequest) -> String {
-        switch request.source {
+    private func captureTitle(for source: MacAudioCaptureSource) -> String {
+        switch source {
         case .systemAudio: "Mac audio capture"
         case .application(let application): "\(application.name) capture"
         }

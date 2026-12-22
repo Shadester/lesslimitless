@@ -4,7 +4,6 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
-import AVFoundation
 
 @MainActor
 final class MacAudioCaptureService: NSObject, ObservableObject {
@@ -14,14 +13,29 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
     @Published private(set) var systemAudioLevel: Float = 0
     @Published private(set) var microphoneLevel: Float = 0
     @Published private(set) var recordingDirectory: URL?
+    /// The System Settings pane for the permission the last attempt lacked.
+    @Published private(set) var permissionSettingsURL: URL?
 
     private var stream: SCStream?
     private var streamOutput: ScreenAudioOutput?
     private var systemWriter: SegmentedAudioWriter?
     private var microphoneWriter: SegmentedAudioWriter?
     private var microphoneEngine: AVAudioEngine?
-    var onRecordingFinished: ((URL, MacAudioCaptureRequest) -> Void)?
-    private var activeRequest: MacAudioCaptureRequest?
+    /// Adds a finished capture to the library. Returns false to have it tried again at the next launch.
+    var onRecordingFinished: ((URL) async -> Bool)?
+
+    // The choices on the Record page, here so they survive a change of tab.
+    @Published var captureSystemAudio = true
+    @Published var includeMicrophone = false
+    @Published var selectedApplication: MacAudioCaptureApplication?
+
+    /// Captures started on this Mac and not yet in the library. Local on purpose: in a shared library,
+    /// another Mac's folder may be a recording still in progress.
+    private static let pendingKey = "LessLimitless.pendingCaptures"
+    private var pending: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Self.pendingKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.pendingKey) }
+    }
 
     func refreshEligibleApplications() async {
         do {
@@ -38,8 +52,11 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
                 )
             }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             if state == .idle || state == .failed { state = .ready }
+            errorMessage = nil
+            permissionSettingsURL = nil
         } catch {
-            fail(error)
+            // Listing applications must not end a recording in progress.
+            if state != .recording { fail(error) }
         }
     }
 
@@ -48,6 +65,7 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
     func requestPermissions(for request: MacAudioCaptureRequest) async -> Bool {
         state = .requestingPermission
         errorMessage = nil
+        permissionSettingsURL = nil
         var granted = CGPreflightScreenCaptureAccess()
         if !granted { granted = CGRequestScreenCaptureAccess() }
         guard granted else {
@@ -75,7 +93,7 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
 
     /// Starts a new caller-rooted recording directory and writes `manifest.json` before samples arrive.
     func start(request: MacAudioCaptureRequest, under root: URL) async {
-        guard state == .idle || state == .ready || state == .stopped else { return }
+        guard state != .recording, state != .requestingPermission else { return }
         guard await requestPermissions(for: request) else { return }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -96,24 +114,24 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
             streamOutput = output
             stream = newStream
             recordingDirectory = directory
-            activeRequest = request
             if request.includeMicrophone { try startMicrophone(in: directory, request: request, store: store) }
             try await newStream.startCapture()
             state = .recording
+            pending.append(directory.path)
         } catch {
-            await stop(register: false)
+            await stop()
             fail(error)
         }
     }
 
-    func stop(register: Bool = true) async {
+    func stop() async {
         let activeStream = stream
-        let finishedDirectory = recordingDirectory
-        let finishedRequest = activeRequest
-        let shouldRegister = register && state == .recording
+        let finishedDirectory = state == .recording ? recordingDirectory : nil
+        // Set before the await, so a second stop does not register the same capture.
+        if state == .recording { state = .stopped }
         stream = nil
         streamOutput = nil
-        activeRequest = nil
+        recordingDirectory = nil
         if let activeStream { try? await activeStream.stopCapture() }
         if let engine = microphoneEngine {
             engine.inputNode.removeTap(onBus: 0)
@@ -124,10 +142,19 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
         microphoneWriter?.finish()
         systemWriter = nil
         microphoneWriter = nil
-        if state == .recording { state = .stopped }
-        if shouldRegister, let finishedDirectory, let finishedRequest {
-            onRecordingFinished?(finishedDirectory, finishedRequest)
+        if let finishedDirectory { await register(finishedDirectory) }
+    }
+
+    /// Adds captures that a quit or a crash left behind. `root` is the current library folder.
+    func recoverPending(under root: URL) async {
+        for path in pending where path.hasPrefix(root.path + "/") && path != recordingDirectory?.path {
+            await register(URL(fileURLWithPath: path, isDirectory: true))
         }
+    }
+
+    private func register(_ directory: URL) async {
+        guard await onRecordingFinished?(directory) == true else { return }
+        pending.removeAll { $0 == directory.path }
     }
 
     private func makeFilter(for source: MacAudioCaptureSource, content: SCShareableContent, display: SCDisplay) throws -> SCContentFilter {
@@ -159,11 +186,17 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
     }
 
     private func fail(_ error: Error) {
-        let message = error.localizedDescription
+        // ScreenCaptureKit's own text for a missing permission talks about "TCCs".
+        let denied = (error as? SCStreamError)?.code == .userDeclined
+        let cause = denied ? CaptureFailure.screenRecordingDenied : error
+        let message = cause.localizedDescription
+        let settingsURL = (cause as? CaptureFailure)?.settingsURL
         Task { [weak self] in
             guard let self else { return }
-            await self.stop(register: false)
+            // What was captured before the failure is kept.
+            await self.stop()
             self.errorMessage = message
+            self.permissionSettingsURL = settingsURL
             self.state = .failed
         }
     }
@@ -178,10 +211,20 @@ extension MacAudioCaptureService: SCStreamDelegate {
 private enum CaptureFailure: LocalizedError {
     case screenRecordingDenied, microphoneDenied, noDisplay, applicationNoLongerAvailable(String)
 
+    var settingsURL: URL? {
+        let pane: String
+        switch self {
+        case .screenRecordingDenied: pane = "Privacy_ScreenCapture"
+        case .microphoneDenied: pane = "Privacy_Microphone"
+        case .noDisplay, .applicationNoLongerAvailable: return nil
+        }
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")
+    }
+
     var errorDescription: String? {
         switch self {
-        case .screenRecordingDenied: return "Screen Recording permission is required for Mac audio capture."
-        case .microphoneDenied: return "Microphone permission is required when microphone capture is enabled."
+        case .screenRecordingDenied: return "Allow Less Limitless in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen the app."
+        case .microphoneDenied: return "Allow Less Limitless in System Settings > Privacy & Security > Microphone, or turn off Include microphone."
         case .noDisplay: return "No shareable display is available for system audio capture."
         case .applicationNoLongerAvailable(let name): return "\(name) is no longer available to capture."
         }

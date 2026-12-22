@@ -5,14 +5,12 @@ import Foundation
 /// Original per-track segments and the recovery manifest are retained unchanged.
 enum CaptureFinalizer {
     enum Error: LocalizedError {
-        case noFinalizedScreenSegments
-        case noAudioTrack(URL)
+        case noScreenAudio
         case exportFailed
 
         var errorDescription: String? {
             switch self {
-            case .noFinalizedScreenSegments: "No finalized screen-audio segments were available."
-            case .noAudioTrack(let url): "No audio track was found in \(url.lastPathComponent)."
+            case .noScreenAudio: "No screen audio was captured."
             case .exportFailed: "Could not export the captured audio."
             }
         }
@@ -23,10 +21,11 @@ enum CaptureFinalizer {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let manifest = try decoder.decode(MacAudioCaptureManifest.self, from: Data(contentsOf: manifestURL))
+        // Unfinished segments are included: after a crash they hold the latest audio.
         let segments = manifest.segments
-            .filter { $0.track == "screen" && $0.isFinalized }
+            .filter { $0.track == "screen" }
             .sorted { $0.startedAt < $1.startedAt }
-        guard !segments.isEmpty else { throw Error.noFinalizedScreenSegments }
+        guard !segments.isEmpty else { throw Error.noScreenAudio }
 
         let composition = AVMutableComposition()
         guard let destination = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -36,15 +35,18 @@ enum CaptureFinalizer {
         for segment in segments {
             let url = directory.appendingPathComponent(segment.fileName)
             let asset = AVURLAsset(url: url)
-            guard let source = try await asset.loadTracks(withMediaType: .audio).first else { throw Error.noAudioTrack(url) }
-            let duration = try await asset.load(.duration)
+            // One unreadable segment must not cost the whole capture.
+            guard let source = try? await asset.loadTracks(withMediaType: .audio).first,
+                  let duration = try? await asset.load(.duration) else { continue }
             try destination.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: source, at: cursor)
             cursor = cursor + duration
         }
 
+        guard cursor > .zero else { throw Error.noScreenAudio }
+
         // The microphone is a second track, placed by when it started; the export mixes both into one.
         let microphone = manifest.segments
-            .filter { $0.track == "microphone" && $0.isFinalized }
+            .filter { $0.track == "microphone" }
             .sorted { $0.startedAt < $1.startedAt }
         if let first = microphone.first,
            let voice = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {

@@ -8,12 +8,13 @@ struct AppShellView: View {
     @EnvironmentObject private var client: PendantClient
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var sync: PendantSyncCoordinator
+    @EnvironmentObject private var capture: MacAudioCaptureService
     /// What the sidebar shows as selected and the detail shows. Kept as view state so a click updates both
     /// at once; `AppNavigation` mirrors it for the menu commands (⌘1…⌘5).
     @State private var selection: Destination? = .library
 
     private var visibleDestinations: [Destination] {
-        Destination.allCases.filter { $0 != .record || settings.showMacRecording }
+        Destination.allCases.filter { $0 != .record || settings.showMacRecording || capture.state == .recording }
     }
 
     var body: some View {
@@ -26,6 +27,11 @@ struct AppShellView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     SidebarActivity()
+                    if capture.state == .recording {
+                        Button("Recording on this Mac", systemImage: "record.circle.fill") { selection = .record }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.red)
+                    }
                     Label(settings.privacyStatus.text, systemImage: settings.privacyStatus.symbol)
                         .font(.caption)
                         .foregroundStyle(.secondary)
