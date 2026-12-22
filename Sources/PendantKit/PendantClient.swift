@@ -50,6 +50,15 @@ public final class PendantClient: NSObject, ObservableObject {
     /// not counted as failures, so they do not stop the pendant from being freed up to the last stored page.
     public private(set) var syncPagesFlagged = 0
     @Published public private(set) var lastCleanup: String?
+    /// Which Mac syncs the pendant (`pendant.json` in the library). Only that Mac stores pages.
+    @Published public private(set) var ownership: PendantOwnership?
+    /// The pendant's ID for page identities. Set only on the Mac that owns the pendant.
+    private var pendantID: String?
+    /// The name of the Mac that syncs the pendant, when it is not this one.
+    public var syncsOnOtherMac: String? {
+        guard let ownership, ownership.ownerMachineID != ThisMac.machineID else { return nil }
+        return ownership.ownerName
+    }
     private var history: PendantSyncHistory?
     private var syncing = false
     private var livePages = LivePageWindow()
@@ -190,15 +199,10 @@ public final class PendantClient: NSObject, ObservableObject {
     private func initializePageVaultIfNeeded() {
         guard pageIngestor == nil else { return }
         do {
-            let appSupport = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            let root = appSupport
-                .appendingPathComponent("LessLimitless", isDirectory: true)
-                .appendingPathComponent("RawPageVault", isDirectory: true)
+            let library = LibraryLocation.rootURL
+            let root = library.appendingPathComponent("RawPageVault", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            apply(PendantOwnership.load(root: library))
             let ingestor = try PendantPageIngestor(rootURL: root)
             pageIngestor = ingestor
             history = PendantSyncHistory(root: root)
@@ -211,6 +215,36 @@ public final class PendantClient: NSObject, ObservableObject {
         } catch {
             pageVaultError = "Could not initialize local page vault"
         }
+    }
+
+    /// First connection claims an unowned pendant; the owner Mac refreshes its "last seen" time.
+    private func resolveOwnership() {
+        let library = LibraryLocation.rootURL
+        let peripheralID = connectedPeripheral?.identifier.uuidString
+        var current = PendantOwnership.load(root: library)
+        if current == nil, let peripheralID {
+            current = try? PendantOwnership.claim(root: library, machineID: ThisMac.machineID, name: ThisMac.name, peripheralID: peripheralID)
+        } else if var mine = current, mine.ownerMachineID == ThisMac.machineID {
+            mine.ownerSeenAt = Date()
+            try? mine.save(root: library)
+            current = mine
+        }
+        apply(current)
+    }
+
+    /// Makes this Mac the one that syncs the pendant. The pendant keeps one pairing, so the
+    /// user still has to forget it on the other Mac (or reset it) and pair it here.
+    public func takeOverPendant() {
+        let id = connectedPeripheral?.identifier.uuidString ?? UUID().uuidString
+        apply(try? PendantOwnership.claim(root: LibraryLocation.rootURL, machineID: ThisMac.machineID, name: ThisMac.name, peripheralID: id))
+        // The vault was opened read-only while another Mac owned the pendant; open it again for writing.
+        pageIngestor = nil
+        initializePageVaultIfNeeded()
+    }
+
+    private func apply(_ value: PendantOwnership?) {
+        ownership = value
+        pendantID = value?.ownerMachineID == ThisMac.machineID ? value?.pendantID : nil
     }
 
     public func requestDeviceInfo() { send(.getDeviceInfo) }
@@ -228,8 +262,9 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Snapshot the batch before optional cleanup, so pages recorded while waiting for
     /// status cannot change its counts or extend the request to free storage.
     public func syncStoredPages(freeAfterSync: @MainActor () -> Bool) async -> String {
+        if let other = syncsOnOtherMac { return "The pendant syncs on \(other)." }
         guard state == .ready, let device = connectedPeripheral?.identifier, let source = dataCharacteristic,
-              !syncing else { return "Pendant unavailable or already syncing." }
+              pendantID != nil, !syncing else { return "Pendant unavailable or already syncing." }
         syncing = true
         defer { syncing = false }
         let started = Date()
@@ -312,7 +347,7 @@ public final class PendantClient: NSObject, ObservableObject {
     /// which flash pages the pendant still holds. On any uncertainty use batch mode.
     private func verifiedLivePlan(device: UUID, source: CBCharacteristic, since start: Double,
                                   cleanupEnabled: @MainActor () -> Bool) async -> LivePagePlan? {
-        guard !livePages.records.isEmpty, let pageIngestor else { return nil }
+        guard !livePages.records.isEmpty, let pageIngestor, let pendantID else { return nil }
         checkingLivePages = true
         defer { checkingLivePages = false }
         guard send(.getDeviceStatus) else { return nil }
@@ -322,14 +357,14 @@ public final class PendantClient: NSObject, ObservableObject {
             try? await Task.sleep(for: .milliseconds(25))
         }
         guard let status = deviceStatus,
-              let plan = livePages.plan(status: status, device: device.uuidString, cleanupEnabled: cleanupEnabled()) else { return nil }
+              let plan = livePages.plan(status: status, device: pendantID, cleanupEnabled: cleanupEnabled()) else { return nil }
         let generation = livePages.generation
         let records = livePages.records
         guard await pageIngestor.verifyLivePages(records),
               state == .ready, dataCharacteristic === source, !Task.isCancelled,
               livePages.generation == generation, let fresh = deviceStatus,
               fresh.totalPages == status.totalPages,
-              livePages.plan(status: fresh, device: device.uuidString, cleanupEnabled: cleanupEnabled()) == plan,
+              livePages.plan(status: fresh, device: pendantID, cleanupEnabled: cleanupEnabled()) == plan,
               pageIngestor.stillStored(records) else { return nil }
         return plan
     }
@@ -446,6 +481,7 @@ public final class PendantClient: NSObject, ObservableObject {
         lastEvent = "Pendant is ready"
         defaults.set(connectedPeripheral?.identifier.uuidString, forKey: Self.rememberedPeripheralKey)
         restartIdleDetection()
+        resolveOwnership()
         requestDeviceInfo()
         requestDeviceStatus()
     }
@@ -738,8 +774,8 @@ extension PendantClient: CBPeripheralDelegate {
                 }
             }
             do {
-                if let ingestor = self.pageIngestor,
-                   let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
+                if let ingestor = self.pageIngestor, let pendantID = self.pendantID,
+                   let ingestion = try await ingestor.ingest(payload, deviceID: pendantID) {
                     guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
                     // Only a page counts as the pendant still sending; status messages arrive all the time.
                     self.restartIdleDetection()

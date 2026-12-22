@@ -191,6 +191,58 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertNil(restored?.language)
     }
 
+    /// Two Macs sharing a folder edit different recordings; neither edit may be lost.
+    func testTwoStoresEditingDifferentRecordingsKeepBothEdits() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = LibraryRecording(title: "A", source: .imported)
+        let b = LibraryRecording(title: "B", source: .imported)
+        let first = try LocalLibraryStore(rootURL: root)
+        let second = try LocalLibraryStore(rootURL: root)
+        try await first.upsert(a)
+        try await first.upsert(b)
+        try await first.update(id: a.id) { $0.notes = "from first" }
+        try await second.update(id: b.id) { $0.notes = "from second" }
+
+        let reread = try LocalLibraryStore(rootURL: root)
+        let notes = await reread.recordings().reduce(into: [String: String]()) { $0[$1.title] = $1.notes }
+        XCTAssertEqual(notes, ["A": "from first", "B": "from second"])
+        let seen = await first.recording(id: b.id)
+        XCTAssertEqual(seen?.notes, "from second", "reads pick up the other store's write")
+    }
+
+    func testMigratesLegacyLibraryAndKeepsBackup() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ids = [UUID(), UUID()]
+        let items = ids.map { #"{"id":"\#($0.uuidString)","title":"T","source":{"imported":{}},"startedAt":0,"createdAt":0,"updatedAt":0,"processingState":"captured","notes":"","tags":[],"transcriptSegments":[],"generatedArtifacts":[]}"# }
+        try Data(#"{"version":1,"recordings":[\#(items.joined(separator: ","))]}"#.utf8).write(to: root.appendingPathComponent("library.json"))
+
+        let store = try LocalLibraryStore(rootURL: root)
+        let count = await store.recordings().count
+        XCTAssertEqual(count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json.migrated").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Recordings/\(ids[0].uuidString).json").path))
+    }
+
+    /// A sync service names a clash "<name> 2.json"; that file is not a recording and must not be loaded.
+    func testIgnoresConflictCopiesAndUnparsableFiles() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recording = LibraryRecording(title: "Real", source: .imported)
+        let store = try LocalLibraryStore(rootURL: root)
+        try await store.upsert(recording)
+        let dir = root.appendingPathComponent("Recordings")
+        let original = dir.appendingPathComponent("\(recording.id.uuidString).json")
+        try FileManager.default.copyItem(at: original, to: dir.appendingPathComponent("\(recording.id.uuidString) 2.json"))
+        try Data("{".utf8).write(to: dir.appendingPathComponent("\(UUID().uuidString).json"))
+
+        let reread = try LocalLibraryStore(rootURL: root)
+        let titles = await reread.recordings().map(\.title)
+        XCTAssertEqual(titles, ["Real"])
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("LocalLibraryStoreTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

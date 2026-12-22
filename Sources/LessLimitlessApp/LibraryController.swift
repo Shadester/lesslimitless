@@ -31,21 +31,23 @@ final class LibraryController: ObservableObject {
     /// How many pages the last sync deleted because they belonged to no recording.
     /// True while a split or merge runs; background syncs and the transcription queue wait for it.
     @Published private(set) var isCuttingConversations = false
-    private var directoryWatcher: DispatchSourceFileSystemObject?
+    private var directoryWatchers: [DispatchSourceFileSystemObject] = []
     private var reloadTask: Task<Void, Never>?
 
     private let rootURL: URL
+    /// Decoded pendant audio. A cache, kept outside `rootURL` so it is not copied between Macs.
+    private let pendantAudioURL: URL
     private let store: LocalLibraryStore?
     private var deletedEncounters: DeletedEncounterRegistry
 
     init() {
         // LESSLIMITLESS_LIBRARY: use another folder, for screenshots and tests, so the real library is never touched.
-        let root = ProcessInfo.processInfo.environment["LESSLIMITLESS_LIBRARY"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("LessLimitless", isDirectory: true)
+        let root = LibraryLocation.rootURL
         rootURL = root
+        pendantAudioURL = LibraryLocation.pendantAudioURL(libraryRoot: root)
+        Self.adoptOldPendantAudio(from: root.appendingPathComponent("PendantAudio", isDirectory: true), to: pendantAudioURL)
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
-        do { store = try LocalLibraryStore(rootURL: root) }
+        do { store = try LocalLibraryStore(rootURL: root, relocated: ["PendantAudio": pendantAudioURL]) }
         catch { store = nil; errorMessage = "Could not open the local library" }
         if store != nil { watchLibraryDirectory() }
         Task {
@@ -54,19 +56,32 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    /// Reloads when anything else (the `lesslimitless` CLI) rewrites `library.json`. The store
-    /// replaces the file atomically, so a watch on the file itself would go stale; the
-    /// directory sees every replacement. Our own saves trigger a harmless extra reload.
+    /// Reloads when anything else (the `lesslimitless` CLI, or a sync service bringing in another
+    /// Mac's edits) changes `Recordings/`. The store replaces each file atomically, so a watch on
+    /// a file itself would go stale; the directory sees every replacement. Our own saves trigger a
+    /// harmless extra reload.
     private func watchLibraryDirectory() {
-        let descriptor = open(rootURL.path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
-        source.setEventHandler { [weak self] in
-            Task { @MainActor in self?.scheduleReload() }
+        for url in [rootURL, rootURL.appendingPathComponent("Recordings", isDirectory: true)] {
+            let descriptor = open(url.path, O_EVTONLY)
+            guard descriptor >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
+            source.setEventHandler { [weak self] in
+                Task { @MainActor in self?.scheduleReload() }
+            }
+            source.setCancelHandler { close(descriptor) }
+            source.resume()
+            directoryWatchers.append(source)
         }
-        source.setCancelHandler { close(descriptor) }
-        source.resume()
-        directoryWatcher = source
+    }
+
+    /// Audio decoded before 0.3 sits inside the library. It moves to the cache once, so no Mac
+    /// has to decode it again and the sync service stops carrying it.
+    // ponytail: only moves when the cache folder is new; merge the two if both ever exist.
+    private static func adoptOldPendantAudio(from old: URL, to new: URL) {
+        let fm = FileManager.default
+        guard old.standardizedFileURL != new.standardizedFileURL, fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) else { return }
+        try? fm.createDirectory(at: new.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.moveItem(at: old, to: new)
     }
 
     private func scheduleReload() {
@@ -80,6 +95,33 @@ final class LibraryController: ObservableObject {
 
     /// Where the library lives on disk, for "Show in Finder".
     var libraryFolder: URL { rootURL }
+
+    /// Points the app at `folder`, from the next start. A folder that already holds a library (another
+    /// Mac's, through iCloud Drive) is used as it is. An empty one gets a copy of this library. Nothing
+    /// is deleted: the old folder stays where it is.
+    func chooseLibraryFolder(_ folder: URL) async throws -> String {
+        let target = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let source = rootURL.standardizedFileURL.resolvingSymlinksInPath()
+        guard target != source else { return "That is already the library folder." }
+        guard !target.path.hasPrefix(source.path + "/"), !source.path.hasPrefix(target.path + "/") else {
+            throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSLocalizedDescriptionKey: "Choose a folder outside the current library folder."])
+        }
+        let fm = FileManager.default
+        let holdsLibrary = ["Recordings", "library.json"].contains { fm.fileExists(atPath: target.appendingPathComponent($0).path) }
+        if !holdsLibrary {
+            try await Task.detached(priority: .utility) {
+                for name in try fm.contentsOfDirectory(atPath: source.path) where name != "library.lock" && name != ".trash" {
+                    let destination = target.appendingPathComponent(name)
+                    if !fm.fileExists(atPath: destination.path) { try fm.copyItem(at: source.appendingPathComponent(name), to: destination) }
+                }
+            }.value
+        }
+        try LibraryLocation.choose(target)
+        let name = target.lastPathComponent
+        return holdsLibrary
+            ? "Quit and reopen Less Limitless to use the library in “\(name)”. The library on this Mac stays where it is."
+            : "Copied the library to “\(name)”. Quit and reopen Less Limitless to use it. The old folder stays where it is."
+    }
 
     func activity(for recordingID: UUID) -> Activity? {
         activities.first { $0.recordingID == recordingID }
@@ -222,9 +264,8 @@ final class LibraryController: ObservableObject {
     /// Bulk delete for the Library view's multi-select mode. Calls the store
     /// directly instead of looping `delete(_:)`, so N deletions cost one
     /// `reload()`/`@Published` update, not N.
-    // ponytail: still one library.json rewrite per item inside the store;
-    // fine at this size (26 KB). Batch it in LocalLibraryStore if libraries
-    // ever get large.
+    // ponytail: still one file write and one directory reload per item inside the
+    // store. Batch it in LocalLibraryStore if libraries ever get large.
     @discardableResult
     func deleteRecordings(ids: Set<UUID>, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
         guard let store else { return 0 }
@@ -279,6 +320,12 @@ final class LibraryController: ObservableObject {
     /// Removes the vault pages of deleted pendant recordings and remembers the encounters,
     /// so a sync cannot rebuild them from pages the pendant sends again.
     private func forgetPendantData(of recordings: [LibraryRecording], encounterGapMilliseconds: UInt64) async {
+        // Another Mac owns the vault and is its only writer. Remembering the keys is enough: the next
+        // sync there removes these pages. ponytail: recordings without an encounter key (before 0.2) are skipped here.
+        if PendantOwnership.ownedElsewhere(libraryRoot: rootURL) {
+            try? deletedEncounters.insert(recordings.compactMap(\.pendantEncounterKey))
+            return
+        }
         let purged = await purgeVaultPages(of: recordings, encounterGapMilliseconds: encounterGapMilliseconds)
         if purged == nil { errorMessage = "Could not remove all pendant pages from the vault" }
         let keys = Set((purged ?? []) + recordings.compactMap(\.pendantEncounterKey))
@@ -303,7 +350,7 @@ final class LibraryController: ObservableObject {
         let archiveID = String(folder.dropLast(".wav.export".count))
         if let running = audioBuilds[archiveID] { return await running.value }
         let vaultRootURL = vaultRootURL
-        let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
+        let wavRootURL = pendantAudioURL
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
         let gap = encounterGapMilliseconds
         let build = Task { @MainActor () -> Bool in
@@ -326,7 +373,7 @@ final class LibraryController: ObservableObject {
     /// made again from the vault is deleted, and nothing used in the last ten minutes.
     func prunePendantAudio() async {
         let vaultRootURL = vaultRootURL
-        let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
+        let wavRootURL = pendantAudioURL
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
         let gap = encounterGapMilliseconds
         let limit = Self.pendantAudioCacheBytes
@@ -367,6 +414,7 @@ final class LibraryController: ObservableObject {
         self.encounterGapMilliseconds = encounterGapMilliseconds
         errorMessage = nil // an old failure must not be reported as this sync's result
         let vaultRootURL = rootURL.appendingPathComponent("RawPageVault", isDirectory: true)
+        deletedEncounters.reload() // another Mac may have deleted recordings since this one started
         let deletedKeys = deletedEncounters.keys
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
         let report: PendantLibrarySyncReport
@@ -467,8 +515,9 @@ final class LibraryController: ObservableObject {
     /// still points at it. The newer export holds the same audio plus more.
     private func removeSupersededExport(_ relativePath: String?, keeping recordings: [LibraryRecording]) {
         guard let relativePath, !recordings.contains(where: { $0.mediaRelativePath == relativePath }) else { return }
-        let directory = rootURL.appendingPathComponent(relativePath).deletingLastPathComponent()
-        guard directory.lastPathComponent.hasSuffix(".wav.export"), directory.deletingLastPathComponent().lastPathComponent == "PendantAudio" else { return }
+        guard relativePath.hasPrefix("PendantAudio/") else { return }
+        let directory = pendantAudioURL.appendingPathComponent(String(relativePath.dropFirst("PendantAudio/".count))).deletingLastPathComponent()
+        guard directory.lastPathComponent.hasSuffix(".wav.export") else { return }
         try? FileManager.default.removeItem(at: directory)
     }
 
@@ -917,7 +966,7 @@ final class LibraryController: ObservableObject {
 
     /// Bytes on disk of what the pendant gave this Mac: the raw pages and the audio made from them.
     func pendantDataBytes() async -> Int64 {
-        let folders = [vaultRootURL, rootURL.appendingPathComponent("PendantAudio", isDirectory: true)]
+        let folders = [vaultRootURL, pendantAudioURL]
         return await Task.detached(priority: .utility) {
             folders.reduce(Int64(0)) { total, folder in
                 let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])

@@ -432,6 +432,22 @@ struct PendantView: View {
                     subtitle: client.lastEvent
                 )
 
+                if let ownership = client.ownership, let other = client.syncsOnOtherMac {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("The pendant syncs on \(other)")
+                                .font(.headline)
+                            Text("Last seen \(ownership.ownerSeenAt.formatted(.relative(presentation: .named))). This Mac shows the shared library but does not import from the pendant.")
+                                .font(.callout).foregroundStyle(.secondary)
+                            Text("To sync here instead: on \(other), remove the pendant under System Settings > Bluetooth (Forget This Device), or reset the pendant if that Mac is gone. Then press Scan Again, connect, and use the button below.")
+                                .font(.callout).foregroundStyle(.secondary)
+                            Button("Use This Mac for the Pendant") { client.takeOverPendant() }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                    }
+                }
+
                 GroupBox {
                     VStack(spacing: 16) {
                         DetailLine(label: "Connection", value: stateLabel)
@@ -747,6 +763,25 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @EnvironmentObject private var library: LibraryController
     @State private var confirmingRetranscribeAll = false
+    @State private var movingLibrary = false
+    @State private var libraryMessage: String?
+
+    private func chooseLibraryFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Use Folder"
+        panel.message = "Choose the folder for the library. An empty folder receives a copy of the current library."
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        movingLibrary = true
+        libraryMessage = "Copying…"
+        Task {
+            defer { movingLibrary = false }
+            do { libraryMessage = try await library.chooseLibraryFolder(folder) }
+            catch { libraryMessage = "Could not change the folder: \(error.localizedDescription)" }
+        }
+    }
 
     private var onlineTranscriptionSettings: some View {
         Group {
@@ -859,8 +894,14 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Storage") {
-                LabeledContent("Library", value: "Application Support/LessLimitless")
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.libraryFolder]) }
+                LabeledContent("Library", value: (library.libraryFolder.path as NSString).abbreviatingWithTildeInPath)
+                HStack {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.libraryFolder]) }
+                    Button("Change Folder…") { chooseLibraryFolder() }.disabled(movingLibrary)
+                }
+                Text("To share the library between Macs, choose a folder in iCloud Drive, set it to Keep Downloaded in Finder, and choose the same folder on the other Macs. One Mac at a time syncs the pendant; the others show the library.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let libraryMessage { Text(libraryMessage).font(.caption).foregroundStyle(.secondary) }
             }
             Section("Mac audio") {
                 Toggle("Show Mac audio recording", isOn: $settings.showMacRecording)

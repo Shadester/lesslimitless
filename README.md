@@ -120,6 +120,24 @@ The last 100 sync reports are stored locally in `~/Library/Application Support/L
 
 The app updates itself with [Sparkle](https://sparkle-project.org). It reads `appcast.xml` from the latest GitHub Release. The app asks once whether to check automatically, then checks about once a day. Use **Check for Updates…** in the app menu to check now. Version 0.1.0 cannot update itself, so install the next version by hand.
 
+## Use the library on several Macs
+
+Put the library in a folder that a sync service copies, and choose the same folder on every Mac: Settings > Storage > Change Folder. An empty folder gets a copy of the current library. A folder that already holds a library is used as it is. The old folder is never deleted. Restart the app after the change.
+
+The pendant keeps one Bluetooth pairing, so one Mac at a time syncs it. The other Macs show the library, play audio and edit notes, names and summaries. To move the role, remove the pendant under System Settings > Bluetooth on the old Mac (or reset the pendant if that Mac is gone), pair it on the new Mac, and press "Use This Mac for the Pendant" on the Pendant page.
+
+The sync service must keep a full local copy of the folder. The app reads files directly and does not ask for a download.
+
+| Service | Setting |
+| --- | --- |
+| iCloud Drive | Keep Downloaded on the folder (Finder) |
+| Dropbox | Do not use Smart Sync (online-only) for the folder |
+| Google Drive | Mirror files, not Stream files |
+| Box | Box Drive: Make available offline |
+| Syncthing | Works as it is |
+
+Only iCloud Drive has been considered in the design; the others should work the same but are untested. Edits show up on another Mac when the service has finished syncing. If two Macs edit the same recording at once, the later save wins, so use one Mac at a time. Update every Mac to the same version first, because an older version does not read the new library layout.
+
 ## Use the library from an LLM
 
 The app bundle includes `lesslimitless`. Link it into your path:
@@ -134,7 +152,7 @@ Let Claude Code use it:
 ln -s "$PWD/skills/lesslimitless" ~/.claude/skills/lesslimitless
 ```
 
-Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`. JSON output includes `time`, `decisions`, `openQuestions` and `speakerNames`. `--library DIR` uses another library folder. Run `lesslimitless help` for details. The app and the CLI can run together; the app refreshes when the CLI changes something.
+Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`. JSON output includes `time`, `decisions`, `openQuestions` and `speakerNames`. `--library DIR` uses another library folder (the app's Settings > Storage > Change Folder sets the default for both). Run `lesslimitless help` for details. The app and the CLI can run together; the app refreshes when the CLI changes something.
 
 ## Pendant hardware
 

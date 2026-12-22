@@ -17,6 +17,7 @@ final class PendantSyncCoordinator: ObservableObject {
     /// Read everything stored on the pendant, free it if the setting says so, then import.
     func sync(client: PendantClient, library: LibraryController, settings: AppSettingsController, automatic: Bool = false) async {
         guard phase == nil, client.state == .ready, !library.isCuttingConversations else { return }
+        if let other = client.syncsOnOtherMac { statusText = "The pendant syncs on \(other)."; return }
         statusText = nil
         phase = .reading
         let details = await client.syncStoredPages { settings.freePendantStorageAfterSync }
@@ -26,6 +27,8 @@ final class PendantSyncCoordinator: ObservableObject {
     /// Decode the vault's pages into the library without reading from the pendant first.
     func importOnly(client: PendantClient, library: LibraryController, settings: AppSettingsController) async {
         guard phase == nil else { return }
+        // Only the Mac that owns the pendant imports: the import also deletes pages that belong to no recording.
+        if let other = client.syncsOnOtherMac { statusText = "The pendant syncs on \(other)."; return }
         await importToLibrary(client: client, library: library, settings: settings, automatic: false, note: "")
     }
 

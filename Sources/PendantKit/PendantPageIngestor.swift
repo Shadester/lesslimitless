@@ -21,7 +21,7 @@ public actor PendantPageIngestor {
 
     public init(rootURL: URL, parser: FlashPageParser? = nil) throws {
         self.errorLogURL = rootURL.appendingPathComponent("device-page-errors.log")
-        self.ledger = try PendantPageLedger.shared(rootURL: rootURL)
+        self.ledger = try PendantPageLedger.forVault(rootURL: rootURL)
         self.parser = try parser ?? FlashPageParser()
     }
 

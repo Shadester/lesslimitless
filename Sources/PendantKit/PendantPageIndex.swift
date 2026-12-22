@@ -75,7 +75,7 @@ enum PendantPageIndex {
             document.entries = document.entries.filter { live.contains($0.key) }
             changed = true
         }
-        if changed, let data = try? JSONEncoder().encode(document) { try? data.write(to: fileURL(ledger), options: .atomic) }
+        if changed, !ledger.isReadOnly, let data = try? JSONEncoder().encode(document) { try? data.write(to: fileURL(ledger), options: .atomic) }
 
         var result: [PendantPageIdentity: PendantPageFacts] = [:]
         for record in records { if let key = keys[record.identity], let entry = document.entries[key] { result[record.identity] = entry } }
@@ -86,7 +86,7 @@ enum PendantPageIndex {
     static func forget(_ identities: [PendantPageIdentity], ledger: PendantPageLedger) {
         var document = load(ledger)
         for identity in identities { document.entries.removeValue(forKey: identity.stableKey) }
-        if let data = try? JSONEncoder().encode(document) { try? data.write(to: fileURL(ledger), options: .atomic) }
+        if !ledger.isReadOnly, let data = try? JSONEncoder().encode(document) { try? data.write(to: fileURL(ledger), options: .atomic) }
     }
 
     private static func readFacts(_ record: PendantPageRecord, size: Int, modified: Int, ledger: PendantPageLedger, parser: FlashPageParser) -> PendantPageFacts {

@@ -11,7 +11,13 @@ public struct DeletedEncounterRegistry: Sendable {
         keys = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: fileURL))).map(Set.init) ?? []
     }
 
+    /// Picks up keys another Mac added to the shared file.
+    public mutating func reload() {
+        keys.formUnion((try? JSONDecoder().decode([String].self, from: Data(contentsOf: fileURL))) ?? [])
+    }
+
     public mutating func insert(_ newKeys: [String]) throws {
+        reload()
         let updated = keys.union(newKeys)
         guard updated != keys else { return }
         try JSONEncoder().encode(updated.sorted()).write(to: fileURL, options: .atomic)

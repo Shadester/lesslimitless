@@ -33,6 +33,37 @@ final class PendantPageLedgerTests: XCTestCase {
         XCTAssertEqual(reopened.record(for: pageIdentity(2))?.state, .failed, "a later line replaces an earlier one")
     }
 
+    /// The Mac that does not sync the pendant reads the vault that the other Mac appends to.
+    func testReadOnlySnapshotSeesNewPagesAndNeverWrites() throws {
+        let root = tempVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = try PendantPageLedger(rootURL: root)
+        try owner.ingest(Data("one".utf8), for: pageIdentity(1))
+        XCTAssertEqual(try PendantPageLedger.readOnlySnapshot(rootURL: root).recordCount, 1)
+        try owner.ingest(Data("two".utf8), for: pageIdentity(2))
+
+        let reader = try PendantPageLedger.readOnlySnapshot(rootURL: root)
+        XCTAssertEqual(reader.recordCount, 2, "a new snapshot sees what the owner stored since")
+        XCTAssertThrowsError(try reader.ingest(Data("x".utf8), for: pageIdentity(3)))
+        XCTAssertThrowsError(try reader.remove([pageIdentity(1)]))
+        XCTAssertThrowsError(try reader.markFailed(pageIdentity(1), reason: "no"))
+        XCTAssertEqual(journalLineCount(root), 2)
+    }
+
+    /// Raw files that the journal has not caught up with (a sync service delivers them in any order)
+    /// must not get records written by a reader.
+    func testReadOnlySnapshotDoesNotRecoverOrphanedPages() throws {
+        let root = tempVault()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = try PendantPageLedger(rootURL: root)
+        try owner.ingest(Data("one".utf8), for: pageIdentity(1))
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("pendant-page-ledger.journal"))
+
+        XCTAssertEqual(try PendantPageLedger.readOnlySnapshot(rootURL: root).recordCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("pendant-page-ledger.journal").path))
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 1, "the owner recovers it")
+    }
+
     func testAJournalLineCutShortByACrashIsIgnored() throws {
         let root = tempVault()
         defer { try? FileManager.default.removeItem(at: root) }

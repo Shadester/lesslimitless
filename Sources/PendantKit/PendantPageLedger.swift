@@ -61,6 +61,8 @@ public enum PendantPageLedgerError: Error, Equatable, Sendable {
     case missingPage(PendantPageIdentity)
     case corruptRawPage(PendantPageIdentity)
     case invalidLedger
+    /// This Mac only reads the vault: another Mac syncs the pendant (see `PendantOwnership`).
+    case readOnlyVault
 }
 
 /// A dependency-free, append-only vault for raw pendant pages. It has no ACK API, and the only way
@@ -82,6 +84,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     private let ledgerURL: URL
     private let journalURL: URL
     private let journalCompactionThreshold: Int
+    private let readOnly: Bool
     private let lock = NSLock()
     private var recordsByIdentity: [PendantPageIdentity: PendantPageRecord]
     private var journalLines = 0
@@ -90,13 +93,14 @@ public final class PendantPageLedger: @unchecked Sendable {
         try self.init(rootURL: rootURL, journalCompactionThreshold: 5_000)
     }
 
-    init(rootURL: URL, journalCompactionThreshold: Int) throws {
+    init(rootURL: URL, journalCompactionThreshold: Int, readOnly: Bool = false) throws {
+        self.readOnly = readOnly
         self.rootURL = rootURL.standardizedFileURL
         self.rawPagesURL = self.rootURL.appendingPathComponent("raw-pages", isDirectory: true)
         self.ledgerURL = self.rootURL.appendingPathComponent("pendant-page-ledger.json")
         self.journalURL = self.rootURL.appendingPathComponent("pendant-page-ledger.journal")
         self.journalCompactionThreshold = journalCompactionThreshold
-        try FileManager.default.createDirectory(at: self.rawPagesURL, withIntermediateDirectories: true)
+        if !readOnly { try FileManager.default.createDirectory(at: self.rawPagesURL, withIntermediateDirectories: true) }
 
         var loaded: [PendantPageIdentity: PendantPageRecord] = [:]
         let decoder = JSONDecoder()
@@ -129,7 +133,7 @@ public final class PendantPageLedger: @unchecked Sendable {
         }
         self.recordsByIdentity = loaded
         self.journalLines = lines
-        recoverOrphanedRawPages()
+        if !readOnly { recoverOrphanedRawPages() }
     }
 
     public convenience init(root: URL) throws {
@@ -149,6 +153,28 @@ public final class PendantPageLedger: @unchecked Sendable {
         let ledger = try PendantPageLedger(rootURL: key)
         sharedLedgers[key] = ledger
         return ledger
+    }
+
+    /// A copy of the vault's list as it is on disk now, for a Mac that does not sync the pendant. It never
+    /// writes: the Mac that does is the only writer, and a second writer on a synced folder would corrupt it.
+    /// Not cached, so every call sees what the other Mac has stored since.
+    public static func readOnlySnapshot(rootURL: URL) throws -> PendantPageLedger {
+        try PendantPageLedger(rootURL: URL(fileURLWithPath: rootURL.standardizedFileURL.path, isDirectory: true),
+                              journalCompactionThreshold: .max, readOnly: true)
+    }
+
+    /// The ledger to use for the vault in `rootURL`: the shared writable one, or a read-only snapshot when
+    /// another Mac owns the pendant (`pendant.json` in the library folder that holds the vault).
+    public static func forVault(rootURL: URL) throws -> PendantPageLedger {
+        PendantOwnership.ownedElsewhere(libraryRoot: rootURL.deletingLastPathComponent())
+            ? try readOnlySnapshot(rootURL: rootURL)
+            : try shared(rootURL: rootURL)
+    }
+
+    public var isReadOnly: Bool { readOnly }
+
+    private func requireWritable() throws {
+        if readOnly { throw PendantPageLedgerError.readOnlyVault }
     }
 
     /// The vault folder this ledger lives in.
@@ -194,6 +220,7 @@ public final class PendantPageLedger: @unchecked Sendable {
 
     @discardableResult
     public func ingest(_ payload: Data, for identity: PendantPageIdentity, receivedAt: Date = Date()) throws -> PendantPageIngestResult {
+        try requireWritable()
         try Self.validate(identity)
         let hash = Self.sha256Hex(payload)
         lock.lock(); defer { lock.unlock() }
@@ -223,6 +250,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// first, so a failure leaves orphan files at worst, never a record without its page.
     @discardableResult
     public func remove(_ identities: [PendantPageIdentity]) throws -> Int {
+        try requireWritable()
         for identity in identities { try Self.validate(identity) }
         lock.lock(); defer { lock.unlock() }
         let before = recordsByIdentity
@@ -240,6 +268,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     }
 
     public func markVerified(_ identity: PendantPageIdentity, rawPageHash: String, audioHash: String) throws {
+        try requireWritable()
         lock.lock(); defer { lock.unlock() }
         guard var record = recordsByIdentity[identity] else { throw PendantPageLedgerError.missingPage(identity) }
         guard record.rawPageHash == rawPageHash else {
@@ -251,6 +280,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     }
 
     public func markFailed(_ identity: PendantPageIdentity, reason: String) throws {
+        try requireWritable()
         lock.lock(); defer { lock.unlock() }
         guard var record = recordsByIdentity[identity] else { throw PendantPageLedgerError.missingPage(identity) }
         record.state = .failed

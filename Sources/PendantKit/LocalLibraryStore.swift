@@ -12,58 +12,98 @@ public enum LocalLibraryStoreError: Error, Equatable, Sendable {
 /// moved by this store; it may only be removed when its validated relative path
 /// still resolves beneath the supplied root.
 public actor LocalLibraryStore {
+    /// The pre-0.3 single-file format, read once by the migration.
     private struct PersistedLibrary: Codable {
         var version: Int
         var recordings: [LibraryRecording]
     }
 
     private let rootURL: URL
-    private let storeURL: URL
+    /// One `<uuid>.json` per recording, so Macs sharing the folder through a sync service only
+    /// ever collide when they edit the same recording.
+    private let recordingsURL: URL
+    private let legacyStoreURL: URL
     private let lockURL: URL
+    /// First path component of a media path -> the folder that really holds it. Lets decoded
+    /// pendant audio (a cache) live outside a library folder that a sync service copies.
+    private let relocated: [String: URL]
     private var records: [UUID: LibraryRecording]
-    /// Modification date of `library.json` when `records` was last in step with it.
+    /// Modification date of `Recordings/` when `records` was last in step with it.
     private var syncedModificationDate: Date?
 
-    public init(rootURL: URL) throws {
+    public init(rootURL: URL, relocated: [String: URL] = [:]) throws {
         let fileManager = FileManager.default
+        self.relocated = relocated.mapValues { $0.standardizedFileURL }
         try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
         self.rootURL = rootURL.standardizedFileURL.resolvingSymlinksInPath()
-        self.storeURL = self.rootURL.appendingPathComponent("library.json", isDirectory: false)
+        self.recordingsURL = self.rootURL.appendingPathComponent("Recordings", isDirectory: true)
+        self.legacyStoreURL = self.rootURL.appendingPathComponent("library.json", isDirectory: false)
         self.lockURL = self.rootURL.appendingPathComponent("library.lock", isDirectory: false)
-        self.records = try Self.loadRecords(from: storeURL)
-        self.syncedModificationDate = Self.modificationDate(of: storeURL)
+        try Self.migrateLegacyStoreIfNeeded(legacy: legacyStoreURL, into: recordingsURL, lock: lockURL)
+        try fileManager.createDirectory(at: recordingsURL, withIntermediateDirectories: true)
+        self.records = try Self.loadRecords(from: recordingsURL)
+        self.syncedModificationDate = Self.modificationDate(of: recordingsURL)
     }
 
-    private static func loadRecords(from storeURL: URL) throws -> [UUID: LibraryRecording] {
-        guard FileManager.default.fileExists(atPath: storeURL.path) else { return [:] }
-        do {
-            let decoded = try JSONDecoder.libraryDecoder.decode(PersistedLibrary.self, from: Data(contentsOf: storeURL))
-            guard decoded.version == 1 else { throw LocalLibraryStoreError.corruptStore }
-            var loaded: [UUID: LibraryRecording] = [:]
-            for recording in decoded.recordings {
-                if let path = recording.mediaRelativePath {
-                    try validateRelativePath(path)
-                }
-                guard loaded[recording.id] == nil else { throw LocalLibraryStoreError.corruptStore }
-                loaded[recording.id] = recording
-            }
-            return loaded
-        } catch let error as LocalLibraryStoreError {
-            throw error
-        } catch {
-            throw LocalLibraryStoreError.corruptStore
+    private static func fileURL(for id: UUID, in directory: URL) -> URL {
+        directory.appendingPathComponent("\(id.uuidString).json", isDirectory: false)
+    }
+
+    /// Splits `library.json` into per-recording files, then renames it to `library.json.migrated`
+    /// (kept as a backup). Runs under the library lock so the app and the CLI cannot both do it.
+    private static func migrateLegacyStoreIfNeeded(legacy: URL, into directory: URL, lock: URL) throws {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: legacy.path), !fileManager.fileExists(atPath: directory.path) else { return }
+        let descriptor = open(lock.path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { flock(descriptor, LOCK_UN) }
+        // Another process may have finished the migration while this one waited for the lock.
+        guard fileManager.fileExists(atPath: legacy.path), !fileManager.fileExists(atPath: directory.path) else { return }
+        let decoded: PersistedLibrary
+        do { decoded = try JSONDecoder.libraryDecoder.decode(PersistedLibrary.self, from: Data(contentsOf: legacy)) }
+        catch { throw LocalLibraryStoreError.corruptStore }
+        guard decoded.version == 1 else { throw LocalLibraryStoreError.corruptStore }
+        // Written to a temporary folder first, so a crash never leaves a half-filled `Recordings/`.
+        let staging = directory.deletingLastPathComponent().appendingPathComponent("Recordings.migrating", isDirectory: true)
+        try? fileManager.removeItem(at: staging)
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
+        var seen = Set<UUID>()
+        for recording in decoded.recordings {
+            if let path = recording.mediaRelativePath { try validateRelativePath(path) }
+            guard seen.insert(recording.id).inserted else { throw LocalLibraryStoreError.corruptStore }
+            try JSONEncoder.libraryEncoder.encode(recording).write(to: fileURL(for: recording.id, in: staging), options: .atomic)
         }
+        try fileManager.moveItem(at: staging, to: directory)
+        try fileManager.moveItem(at: legacy, to: legacy.appendingPathExtension("migrated"))
+    }
+
+    /// Reads every `<uuid>.json`. Other names (a sync service's "conflicted copy" files) and
+    /// files that do not parse yet (a download in progress) are skipped, never fatal.
+    private static func loadRecords(from directory: URL) throws -> [UUID: LibraryRecording] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        var loaded: [UUID: LibraryRecording] = [:]
+        for name in names where name.hasSuffix(".json") {
+            guard let id = UUID(uuidString: String(name.dropLast(5))),
+                  let data = try? Data(contentsOf: directory.appendingPathComponent(name)),
+                  let recording = try? JSONDecoder.libraryDecoder.decode(LibraryRecording.self, from: data),
+                  recording.id == id else { continue }
+            if let path = recording.mediaRelativePath { try validateRelativePath(path) }
+            loaded[id] = recording
+        }
+        return loaded
     }
 
     private static func modificationDate(of url: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
-    /// Another process (the CLI, or the app) may have rewritten `library.json`. Reads pick
-    /// that up; a file that no longer parses leaves the last good state in place.
+    /// Another process (the CLI, the app, or a sync service) may have changed `Recordings/`. Reads
+    /// pick that up; a folder that cannot be read leaves the last good state in place.
     private func refreshIfChanged() {
-        let onDisk = Self.modificationDate(of: storeURL)
-        guard onDisk != syncedModificationDate, let loaded = try? Self.loadRecords(from: storeURL) else { return }
+        let onDisk = Self.modificationDate(of: recordingsURL)
+        guard onDisk != syncedModificationDate, let loaded = try? Self.loadRecords(from: recordingsURL) else { return }
         records = loaded
         syncedModificationDate = onDisk
     }
@@ -76,8 +116,8 @@ public actor LocalLibraryStore {
         defer { close(descriptor) }
         guard flock(descriptor, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { flock(descriptor, LOCK_UN) }
-        records = try Self.loadRecords(from: storeURL)
-        syncedModificationDate = Self.modificationDate(of: storeURL)
+        records = try Self.loadRecords(from: recordingsURL)
+        syncedModificationDate = Self.modificationDate(of: recordingsURL)
         return try body()
     }
 
@@ -109,7 +149,7 @@ public actor LocalLibraryStore {
         let old = records[recording.id]
         records[recording.id] = recording
         do {
-            try persist()
+            try persist(recording.id)
         } catch {
             if let old { records[recording.id] = old } else { records.removeValue(forKey: recording.id) }
             throw error
@@ -151,7 +191,7 @@ public actor LocalLibraryStore {
         }
         records.removeValue(forKey: id)
         do {
-            try persist()
+            try persist(id)
         } catch {
             records[id] = recording
             if let trashedURL, let originalURL, FileManager.default.fileExists(atPath: trashedURL.path) {
@@ -185,7 +225,7 @@ public actor LocalLibraryStore {
         if updated.pendantEncounterKey == nil { updated.pendantEncounterKey = pendantEncounterKey }
         records[id] = updated
         do {
-            try persist()
+            try persist(id)
         } catch {
             records[id] = recording
             throw error
@@ -248,18 +288,28 @@ public actor LocalLibraryStore {
         }
     }
 
-    private func persist() throws {
-        let library = PersistedLibrary(version: 1, recordings: records.values.sorted { $0.id.uuidString < $1.id.uuidString })
-        let data = try JSONEncoder.libraryEncoder.encode(library)
-        try data.write(to: storeURL, options: .atomic)
-        syncedModificationDate = Self.modificationDate(of: storeURL)
+    /// Writes (or, for a removed recording, deletes) only the file of `id`.
+    private func persist(_ id: UUID) throws {
+        let url = Self.fileURL(for: id, in: recordingsURL)
+        if let recording = records[id] {
+            try JSONEncoder.libraryEncoder.encode(recording).write(to: url, options: .atomic)
+        } else {
+            try FileManager.default.removeItem(at: url)
+        }
+        syncedModificationDate = Self.modificationDate(of: recordingsURL)
     }
 
     private func ownedMediaURL(for relativePath: String) throws -> URL {
         try Self.validateRelativePath(relativePath)
-        let candidate = rootURL.appendingPathComponent(relativePath, isDirectory: false).standardizedFileURL
+        var base = rootURL
+        var candidate = rootURL.appendingPathComponent(relativePath, isDirectory: false).standardizedFileURL
+        let parts = relativePath.split(separator: "/", maxSplits: 1)
+        if parts.count == 2, let folder = relocated[String(parts[0])] {
+            base = folder.resolvingSymlinksInPath()
+            candidate = folder.appendingPathComponent(String(parts[1]), isDirectory: false).standardizedFileURL
+        }
         let resolved = candidate.resolvingSymlinksInPath()
-        guard Self.isDescendant(resolved, of: rootURL) else {
+        guard Self.isDescendant(resolved, of: base) else {
             throw LocalLibraryStoreError.invalidMediaRelativePath(relativePath)
         }
         return candidate

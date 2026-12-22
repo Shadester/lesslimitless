@@ -238,8 +238,7 @@ func findTask(_ text: String?, in recordings: [LibraryRecording]) throws -> (Lib
 
 func run(_ raw: [String]) async throws {
     var raw = raw
-    var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("LessLimitless", isDirectory: true)
+    var root = LibraryLocation.rootURL
     if let flag = raw.firstIndex(of: "--library") {
         guard flag + 1 < raw.count else { throw CLIError(message: "--library needs a value") }
         root = URL(fileURLWithPath: raw[flag + 1], isDirectory: true)
@@ -247,7 +246,7 @@ func run(_ raw: [String]) async throws {
     }
     guard let command = raw.first, command != "help", command != "--help" else { print(usage); return }
     let args = try Arguments(Array(raw.dropFirst()))
-    let store = try LocalLibraryStore(rootURL: root)
+    let store = try LocalLibraryStore(rootURL: root, relocated: ["PendantAudio": LibraryLocation.pendantAudioURL(libraryRoot: root)])
     let recordings = await store.recordings()
 
     /// Changes only what `change` touches, on the latest stored copy, under the store's lock.
