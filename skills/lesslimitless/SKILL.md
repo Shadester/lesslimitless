@@ -1,6 +1,6 @@
 ---
 name: lesslimitless
-description: Search and read the user's recorded conversations and meetings (Less Limitless library: pendant and Mac recordings with transcripts, summaries, notes, tags, tasks), and edit titles, notes, tags and tasks. Use when the user asks what was said or decided, who promised what, what happened on a day, or to manage action items from recordings.
+description: Search and read the user's recorded conversations and meetings (the Less Limitless library, with pendant and Mac recordings with transcripts, summaries, notes, tags, tasks), and edit titles, notes, tags and tasks. Use when the user asks what was said or decided, who promised what, what happened on a day, or to manage action items from recordings.
 ---
 
 # Less Limitless
